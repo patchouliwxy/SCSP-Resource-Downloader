@@ -5,13 +5,13 @@
 <aside class="sidebar">
   <a class="brand" href="/" aria-label="SCSP首页"><div>SCSP<span>资源下载器</span></div></a>
   <div class="nav-caption">工作空间</div>
-  <nav aria-label="主导航"><button class="nav-button active" data-view="library">资源库</button><button class="nav-button" data-view="motions">动作库<b id="motion-nav-count">—</b></button><button class="nav-button" data-view="scenes">场景库<b id="scene-nav-count">—</b></button><button class="nav-button" data-view="audios">音频库<b id="audio-nav-count">—</b></button><button class="nav-button" data-view="songs">歌曲动作<b id="song-nav-count">—</b></button><button class="nav-button" data-view="jobs">下载任务<b id="job-nav-count">0</b></button></nav>
+  <nav aria-label="主导航"><button class="nav-button active" data-view="library">资源库</button><button class="nav-button" data-view="motions">动作库<b id="motion-nav-count">—</b></button><button class="nav-button" data-view="scenes">场景库<b id="scene-nav-count">—</b></button><button class="nav-button" data-view="audios">音频库<b id="audio-nav-count">—</b></button><button class="nav-button" data-view="songs">歌曲动作<b id="song-nav-count">—</b></button><button class="nav-button" data-view="updates" id="updates-nav-button" hidden>最新更新<b id="updates-nav-count">0</b></button><button class="nav-button" data-view="jobs">下载任务<b id="job-nav-count">0</b></button></nav>
   <a class="nav-button" href="/wardrobe" style="text-decoration:none">角色换装</a>
   <div class="nav-caption category-heading">资源分类</div><nav id="categories" aria-label="资源分类"></nav>
   <div class="sidebar-bottom"><span class="status-light"></span> 本地工作空间 <small>下载保存在这台电脑</small><button id="source-button">索引来源与覆盖范围 ↗</button></div>
 </aside>
 <div class="workspace">
- <header class="topbar"><span>工作空间 <i>/</i> <strong id="breadcrumb">资源库</strong></span><div class="topbar-right"><span class="version-pill" id="snapshot-pill">加载索引中</span></div></header>
+ <header class="topbar"><span>工作空间 <i>/</i> <strong id="breadcrumb">资源库</strong></span><div class="topbar-right"><span class="version-pill" id="snapshot-pill">加载索引中</span><button class="quiet-button" id="settings-button" type="button">⚙ 设置</button></div></header>
  <main>
   <section class="intro"><div><h1 id="page-title">资源库</h1></div><button class="quiet-button" id="refresh-button">↻ 刷新</button></section>
   <section class="stats" aria-label="索引概览"><div class="stat"><div><span>已命名资源</span><strong id="named-count">—</strong></div><small>可搜索与选择</small></div><div class="stat"><div><span>歌曲动作数据</span><strong id="song-count">—</strong></div><small>按已识别文件族统计</small></div><div class="stat"><div><span>未映射文件</span><strong id="unmapped-count">—</strong></div><small>暂无法按名称浏览</small></div></section>
@@ -23,6 +23,7 @@
     <div class="result-heading"><div><h2 id="result-title">全部资源</h2><span id="result-count">加载中…</span></div><span id="result-hint">选择资源后可查看依赖计划</span></div>
     <div id="job-cleanup-tools" class="job-cleanup-tools" hidden><span id="job-storage-summary"></span><button id="clear-finished-jobs" class="quiet-button">清理已结束任务</button></div>
     <div id="audio-role-tools" class="job-cleanup-tools" hidden><span id="audio-role-status"></span><button id="audio-role-toggle" class="quiet-button">建立角色索引</button></div>
+    <div id="updates-banner" class="updates-banner" hidden></div>
     <div id="results" class="resource-grid" aria-live="polite"></div>
     <div id="pagination" class="pagination"><button id="prev-page" aria-label="上一页">← 上一页</button><span id="page-label">—</span><button id="next-page" aria-label="下一页">下一页 →</button></div>
    </section>
@@ -40,6 +41,71 @@
 <dialog id="audio-listen-dialog"><div class="dialog-heading"><h2 id="audio-listen-name">音乐试听</h2><button class="icon-button" data-close="audio-listen-dialog" aria-label="关闭音乐试听">✕</button></div><p id="audio-listen-status" role="status"></p><label class="listen-label">角色<select id="listen-character" aria-label="试听角色"><option value="">所有角色</option></select></label><label class="listen-label">音轨<select id="listen-track" aria-label="试听音轨" disabled></select></label><audio id="listen-player" controls preload="metadata"></audio><p class="source-note">显示游戏原始音轨名称，不自动判断main/cross的具体用途。关闭后删除临时试听文件，原始下载缓存保留。</p></dialog>
 <dialog id="motion-preview-dialog"><div class="dialog-heading"><div><h2 id="motion-preview-name">动作预览</h2></div><button class="icon-button" data-close="motion-preview-dialog" aria-label="关闭动作预览">✕</button></div><div id="motion-preview-canvas"></div><div class="motion-controls"><button id="motion-toggle" class="quiet-button" disabled>播放</button><input id="motion-seek" type="range" min="0" max="1" value="0" step="0.01" aria-label="动作进度" disabled><span id="motion-time">0.00 / — 秒</span><select id="motion-speed" aria-label="动作速度"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select><label><input id="motion-loop" type="checkbox" checked> 循环</label><button id="motion-reset" class="quiet-button">复位视角</button></div><p id="motion-preview-status" role="status"></p><p class="source-note">默认模型：園田 智代子。Humanoid 身体姿态预览，使用基础材质；表情、布料物理、歌曲独立走位和足部 IK 未还原。关闭后清理临时动作帧，保留共用模型与原始资源缓存。</p></dialog>
 <dialog id="image-preview-dialog"><div class="dialog-heading"><h2 id="image-preview-name">图片预览</h2><button class="icon-button" data-close="image-preview-dialog" aria-label="关闭图片预览">✕</button></div><div class="image-tools"><button id="image-fit" class="quiet-button">适应窗口</button><button id="image-original" class="quiet-button">原始尺寸</button><label>缩放 <input id="image-zoom" type="range" min="10" max="400" value="100" step="10"></label><label>背景 <select id="image-background"><option value="checker">棋盘格</option><option value="white">白色</option><option value="dark">深色</option></select></label><a id="image-save" hidden download>保存 PNG</a></div><div id="image-preview-viewport" class="image-preview-viewport" data-background="checker"><img id="image-preview-img" alt="所选贴图" hidden></div><p id="image-preview-status" role="status"></p></dialog>
+<dialog id="image-preview-dialog"><div class="dialog-heading"><h2 id="image-preview-name">图片预览</h2><button class="icon-button" data-close="image-preview-dialog" aria-label="关闭图片预览">✕</button></div><div class="image-tools"><button id="image-fit" class="quiet-button">适应窗口</button><button id="image-original" class="quiet-button">原始尺寸</button><label>缩放 <input id="image-zoom" type="range" min="10" max="400" value="100" step="10"></label><label>背景 <select id="image-background"><option value="checker">棋盘格</option><option value="white">白色</option><option value="dark">深色</option></select></label><a id="image-save" hidden download>保存 PNG</a></div><div id="image-preview-viewport" class="image-preview-viewport" data-background="checker"><img id="image-preview-img" alt="所选贴图" hidden></div><p id="image-preview-status" role="status"></p></dialog>
+<dialog id="settings-dialog">
+  <div class="dialog-heading">
+    <div><div class="eyebrow">SETTINGS</div><h2>下载器设置</h2></div>
+    <button class="icon-button" data-close="settings-dialog" aria-label="关闭设置">✕</button>
+  </div>
+  <section class="settings-section">
+    <div class="settings-section-head">
+      <h3>更新资源索引</h3>
+      <span id="settings-current-version" class="version-pill">—</span>
+    </div>
+    <div id="settings-version-summary" class="settings-meta-list"></div>
+    <div class="settings-form">
+      <label class="settings-field">
+        <span>方式一：粘贴 scsp-localify 控制台版本行（自动提取）</span>
+        <textarea id="update-console-log" rows="2" placeholder="Plugin Loaded - Game Version: 2.20.0, Resource Version: 20006500@..."></textarea>
+      </label>
+      <div class="settings-grid">
+        <label class="settings-field">
+          <span>方式二：Game Version</span>
+          <input id="update-game-version" type="text" placeholder="例如 2.20.0">
+        </label>
+        <label class="settings-field">
+          <span>完整 Resource Version（含 @ 后编码）</span>
+          <input id="update-resource-version" type="text" placeholder="例如 20006500@...">
+        </label>
+      </div>
+      <div class="settings-actions">
+        <button id="start-update-button" class="primary-button" type="button">更新资源索引</button>
+        <button id="reload-index-button" class="quiet-button" type="button" hidden>立即重载索引</button>
+      </div>
+      <div id="update-progress-wrap" class="settings-progress" hidden>
+        <div class="progress-track"><div id="update-progress-bar" class="progress-bar" style="width:0%"></div></div>
+        <p id="update-status-text" role="status"></p>
+      </div>
+      <p id="update-error" class="dialog-error" role="alert"></p>
+      <p class="source-note">更新仅拉取官方目录、本地化文本、角色与换装主表，不会下载全量游戏资源；失败时自动保留旧索引。因 SCSP 根清单需要服务端校验码与随机种子，目前仍需带 @ 编码的完整 Resource Version。</p>
+    </div>
+  </section>
+  <section class="settings-section">
+    <div class="settings-section-head">
+      <h3>.scsp-cache 缓存空间统计与清理</h3>
+      <button id="refresh-cache-button" class="quiet-button" type="button">↻ 刷新统计</button>
+    </div>
+    <div id="cache-stats-grid" class="cache-stats-grid">
+      <div><span>共享原始缓存（.scsp-cache）</span><strong id="cache-total-bytes">—</strong><small id="cache-file-count">—</small></div>
+      <div><span>残留临时文件（.part / .tmp）</span><strong id="cache-temp-bytes">—</strong><small id="cache-temp-count">—</small></div>
+      <div><span>换装缩略图（64 MiB 上限）</span><strong id="cache-thumb-bytes">—</strong><small id="cache-thumb-count">—</small></div>
+    </div>
+    <p id="cache-path-note" class="settings-path-note"></p>
+    <p id="cache-busy-note" class="warning-text" hidden></p>
+    <div class="settings-budget-row">
+      <label>按 LRU 保留上限 <input id="cache-budget-mb" type="number" min="0" max="1048576" value="1024"> MiB</label>
+      <button id="trim-cache-button" class="quiet-button" type="button">按预算清理旧缓存</button>
+      <button id="clean-temp-cache-button" class="quiet-button" type="button">仅清理临时文件</button>
+    </div>
+    <label class="checkbox-option"><input id="cache-include-thumbnails" type="checkbox">清空时同时删除换装缩略图缓存（wardrobe-thumbnails）</label>
+    <div class="settings-actions">
+      <button id="clear-all-cache-button" class="danger-button" type="button">清空 .scsp-cache</button>
+    </div>
+    <p id="cache-status-text" class="source-note" hidden></p>
+    <p id="cache-error" class="dialog-error" role="alert"></p>
+    <p class="source-note">共享缓存用于跨任务断点复用，清理不会删除已完成任务的下载目录或 ZIP 交付文件；有活动下载、预览或索引更新时禁止清理。</p>
+  </section>
+</dialog>
 <script type="importmap">{"imports":{"three":"/vendor/three.module.js"}}</script>
 <script src="/app.js"></script><script src="/image-preview-ui.js"></script>
 </body></html>

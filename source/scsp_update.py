@@ -14,11 +14,12 @@ import uuid
 import build_character_data
 import build_song_names
 import build_wardrobe
+import scsp_diff
 import scsp_download as core
 
 from runtime_paths import app_root
 ROOT = app_root()
-PUBLISHED = ('official-current-index.json', 'song-names.json', 'character-data.json',
+PUBLISHED = ('official-current-index.json', 'latest-diff.json', 'song-names.json', 'character-data.json',
              'wardrobe-data.json',
              'docs/角色编号与歌曲默认编队.md', 'update-report.json',
              'song-names-source/localizetext.json',
@@ -31,6 +32,24 @@ def console_version(text):
     if not matches:
         raise ValueError('未找到Plugin Loaded版本行；需要完整资源版本的@后编码。')
     return matches[-1]
+
+
+def parse_version_inputs(game_version='', resource_version='', console_log=''):
+    """Resolve and validate GameVersion / ResourceVersion from form or console log."""
+    gv = (game_version or '').strip()
+    rv = (resource_version or '').strip()
+    log_text = (console_log or '').strip()
+    if log_text:
+        parsed = console_version(log_text)
+        if (gv or rv) and (gv, rv) != parsed:
+            raise ValueError('手动填写的版本参数与控制台日志版本不一致')
+        gv, rv = parsed
+    if not gv or not rv:
+        raise ValueError('请粘贴含完整版本行的控制台日志，或同时填写 Game Version 与完整 Resource Version')
+    if '@' not in rv:
+        raise ValueError('Resource Version 需要包含 @ 后的完整编码')
+    core.root_manifest(gv, rv)
+    return gv, rv
 
 
 def validate(index, songs, characters):
@@ -105,8 +124,13 @@ def reload_backend(port=8765):
     return False
 
 
-def update(game_version, resource_version, root=ROOT):
+def update(game_version, resource_version, root=ROOT, progress=None):
+    def emit(phase, label, step, total=6):
+        if progress:
+            progress(phase=phase, label=label, step=step, total=total)
+
     # Validate input before any network call.
+    emit('validating', '校验版本参数', 0)
     core.root_manifest(game_version, resource_version)
     root = Path(root).resolve()
     run = root / 'updates' / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8])
@@ -117,11 +141,13 @@ def update(game_version, resource_version, root=ROOT):
                   status='building', official_live_latest_verified=False,
                   version_source='user game console/version arguments', run_directory=str(run))
     try:
+        emit('catalog', '下载并解析官方资源目录', 1)
         index = core.build_index(game_version, resource_version, root / '.scsp-cache')
         index.update(source_kind='official_catalog', version_source=report['version_source'],
                      official_live_latest_verified=False)
         # Preserve previously verified SHA-256 only for this exact version.
         prior_path = root / 'official-current-index.json'
+        prior = None
         verified = {}
         if prior_path.is_file():
             prior = json.loads(prior_path.read_text(encoding='utf-8'))
@@ -133,9 +159,14 @@ def update(game_version, resource_version, root=ROOT):
                 entry['sha256'] = old['sha256']
         index['sha256_covered_entries'] = sum(bool(e.get('sha256')) for e in index['entries'])
         core.write_json(stage / 'official-current-index.json', index)
+        prev_diff_path = root / 'latest-diff.json'
+        prev_diff = json.loads(prev_diff_path.read_text(encoding='utf-8')) if prev_diff_path.is_file() else None
+        diff_data = scsp_diff.compute_diff(prior, index, prev_diff)
+        core.write_json(stage / 'latest-diff.json', diff_data)
         sources = []
         raw = stage / 'song-names-source/raw/root/raw'
         raw.mkdir(parents=True)
+        emit('masterdata', '获取官方本地化与主表数据', 2)
         for name in ('localizetext.bytes', 'masterdata.bytes'):
             candidates = [e for e in index['entries'] if e['id'] == 'root/raw/' + name]
             if len(candidates) != 1:
@@ -144,6 +175,7 @@ def update(game_version, resource_version, root=ROOT):
             data = core.decode_asset(entry, core.get_file(entry, root / '.scsp-cache'))
             (raw / name).write_bytes(data)
             sources.append(dict(id=entry['id'], bytes=len(data), decoded_sha256=hashlib.sha256(data).hexdigest()))
+        emit('building', '生成歌名、角色与换装目录', 3)
         tables = build_song_names.read_text_tables((raw / 'localizetext.bytes').read_bytes())
         core.write_json(stage / 'song-names-source/localizetext.json', tables)
         songs = build_song_names.build(index, tables, (raw / 'masterdata.bytes').read_bytes())
@@ -151,6 +183,7 @@ def update(game_version, resource_version, root=ROOT):
         characters = build_character_data.build(stage, root / '.scsp-cache')
         wardrobe = build_wardrobe.build(index, tables, (raw / 'masterdata.bytes').read_bytes())
         core.write_json(stage / 'wardrobe-data.json', wardrobe)
+        emit('validating_output', '校验版本一致性与编队覆盖', 4)
         count = validate(index, songs, characters)
         report.update(status='validated', entries=len(index['entries']), songs=count,
                       characters=len(characters['characters']), sources=sources,
@@ -159,9 +192,11 @@ def update(game_version, resource_version, root=ROOT):
                       name_layout='MstSong 23 fields; UTF-16 localizetext dictionary',
                       formation_basis='unitIdolData array order; runtime roles not verified')
         core.write_json(stage / 'update-report.json', report)
+        emit('publishing', '备份并原子发布新索引', 5)
         publish(stage, root)
         report['status'] = 'published'
         core.write_json(run / 'result.json', report)
+        emit('completed', '索引已发布', 6)
         print(f'已发布：{len(index["entries"]):,}条资源 / {count}个动作文件族 / {len(characters["characters"])}个角色', flush=True)
         print(f'SHA-256覆盖：{index["sha256_covered_entries"]}/{len(index["entries"])}；未覆盖项仅校验下载大小。', flush=True)
         return report

@@ -40,10 +40,20 @@ from scsp_image_preview import ImagePreviews
 from scsp_listen import Listens
 from scsp_motion_preview import MotionPreviews, supports_motion, MODEL as MOTION_MODEL
 from scsp_wardrobe import Wardrobe, Thumbnails
+import scsp_cache
+import scsp_update
 
 from runtime_paths import app_root
 ROOT = app_root()
 FINISHED = {'completed', 'failed', 'canceled', 'interrupted'}
+ACTIVE_JOB_STATUSES = {'queued', 'running', 'canceling', 'exporting', 'packaging'}
+EMPTY_CATALOG = {
+    'schema': 1,
+    'game_version': '未索引',
+    'resource_version': '尚未建立索引',
+    'source_kind': 'empty',
+    'entries': [],
+}
 from resource_taxonomy import CATEGORIES, CATEGORY_INFO, classify_resource, character_hint
 
 
@@ -52,7 +62,7 @@ def classify(entry):
 
 
 class Catalog:
-    def __init__(self, data):
+    def __init__(self, data, diff_root=None):
         if data.get("schema") != 1:
             raise core.DownloadError("不支持的索引格式")
         self.data = data
@@ -109,6 +119,39 @@ class Catalog:
         self.row_by_id = {r["id"]:r for r,_ in self.rows}
         self.audio_indexer = None
         self.wardrobe = Wardrobe(self, ROOT / 'wardrobe-data.json')
+        self.diff_added = set()
+        self.diff_updated = set()
+        self.diff_removed = []
+        self.diff_summary = {'available': False, 'reason': 'unavailable'}
+        diff_path = Path(diff_root or ROOT) / 'latest-diff.json'
+        if diff_path.is_file():
+            try:
+                diff_doc = json.loads(diff_path.read_text(encoding='utf-8'))
+                matches_version = (
+                    diff_doc.get('to_game_version'),
+                    diff_doc.get('to_resource_version'),
+                ) == (data.get('game_version'), data.get('resource_version'))
+                if matches_version and diff_doc.get('available'):
+                    self.diff_added = {eid for eid in diff_doc.get('added_ids', []) if eid in self.by_id}
+                    self.diff_updated = {eid for eid in diff_doc.get('updated_ids', []) if eid in self.by_id}
+                    self.diff_removed = list(diff_doc.get('removed', []))
+                    if self.diff_added or self.diff_updated or self.diff_removed:
+                        self.diff_summary = {
+                            'available': True,
+                            'from_game_version': diff_doc.get('from_game_version', ''),
+                            'from_resource_version': diff_doc.get('from_resource_version', ''),
+                            'to_game_version': diff_doc.get('to_game_version', ''),
+                            'to_resource_version': diff_doc.get('to_resource_version', ''),
+                            'generated_at': diff_doc.get('generated_at', ''),
+                            'added_count': len(self.diff_added),
+                            'updated_count': len(self.diff_updated),
+                            'removed_count': len(self.diff_removed),
+                            'total_changed': len(self.diff_added) + len(self.diff_updated),
+                        }
+                elif matches_version:
+                    self.diff_summary = {'available': False, 'reason': diff_doc.get('reason', 'unavailable')}
+            except (OSError, ValueError):
+                pass
 
     def metadata(self):
         counts = Counter(r["category"] for r, _ in self.rows)
@@ -119,19 +162,35 @@ class Catalog:
                 "character_names": self.character_names,
                 "song_count": len(self.songs), "classification_version": 3,
                 "audio_role_index": self.audio_indexer.status() if self.audio_indexer else None,
-                "scope_counts": dict(Counter(r["scope"] for r, _ in self.rows))}
+                "scope_counts": dict(Counter(r["scope"] for r, _ in self.rows)),
+                "latest_diff": dict(self.diff_summary)}
 
-    def search(self, query="", category="", kind="", character="", page=1, sort="name", scope=""):
+    def search(self, query="", category="", kind="", character="", page=1, sort="name", scope="", diff=""):
         if scope not in ("", "model", "motion", "scene", "audio", "other"):
             raise core.DownloadError("未知资源范围")
+        if diff not in ("", "all", "added", "updated"):
+            raise core.DownloadError("未知更新筛选模式")
+        page = max(1, page)
+        if diff and not self.diff_summary.get("available"):
+            return {"total": 0, "page": page, "page_size": 30, "items": [], "audio_role_index": self.audio_indexer.status() if self.audio_indexer else None}
+        diff_ids = None
+        if diff == "added":
+            diff_ids = self.diff_added
+        elif diff == "updated":
+            diff_ids = self.diff_updated
+        elif diff == "all":
+            diff_ids = self.diff_added | self.diff_updated
         terms = query.casefold().split()
-        found = [r for r, text in self.rows if (not category or r["category"] == category)
+        found = [r for r, text in self.rows if (diff_ids is None or r["id"] in diff_ids)
+                 and (not category or r["category"] == category)
                  and (not scope or r["scope"] == scope) and (not kind or r["type"] == kind) and (not character or r["character"] == character or character in r.get("audio_character_ids", []))
                  and all(term in text + " " + r.get("audio_character_search", "") for term in terms)]
         if sort == "size":
             found.sort(key=lambda r: (-r["size"], r["name"]))
-        page = max(1, page)
-        return {"total": len(found), "page": page, "page_size": 30, "items": found[(page-1)*30:page*30], "audio_role_index": self.audio_indexer.status() if self.audio_indexer else None}
+        page_items = found[(page-1)*30:page*30]
+        if diff_ids is not None:
+            page_items = [{**r, "diff_status": "added" if r["id"] in self.diff_added else "updated"} for r in page_items]
+        return {"total": len(found), "page": page, "page_size": 30, "items": page_items, "audio_role_index": self.audio_indexer.status() if self.audio_indexer else None}
 
     def plan(self, selection):
         ids = selection.get("ids", [])
@@ -419,8 +478,78 @@ class Downloads(JobRecovery):
             self.update(job,status="failed",error=str(exc),current="",stored_bytes=None)
 
 
-def make_handler(catalog, downloads, index_path=None, previews=None, listens=None, motions=None, audio_index=None, images=None):
-    thumbnails = Thumbnails(catalog, ROOT / 'wardrobe-thumbnails', downloads.cache)
+def make_handler(catalog, downloads, index_path=None, previews=None, listens=None, motions=None, audio_index=None, images=None, root=None):
+    base_root = Path(root).resolve() if root else ROOT
+    thumbnails = Thumbnails(catalog, base_root / 'wardrobe-thumbnails', downloads.cache)
+    update_lock = threading.Lock()
+    update_state = dict(status='idle', phase='', label='', step=0, total=6,
+                        game_version='', resource_version='', error='',
+                        pending_reload=False, report=None)
+
+    def active_download_jobs():
+        with downloads.lock:
+            return [j['id'] for j in downloads.jobs.values() if j['status'] in ACTIVE_JOB_STATUSES]
+
+    def active_work_reason():
+        if active_download_jobs():
+            return '当前有活动下载或导出任务正在进行'
+        with update_lock:
+            if update_state['status'] == 'running':
+                return '正在更新资源索引'
+        for label, manager in (('模型预览', previews), ('音频试听', listens), ('动作预览', motions), ('图片预览', images)):
+            if manager is None:
+                continue
+            with manager.lock:
+                if any(j['status'] in ('queued', 'running') for j in manager.jobs.values()):
+                    return f'当前有{label}任务正在读取缓存'
+        if audio_index and audio_index.status().get('running'):
+            return '剧情角色音频索引正在运行，请先暂停后再清理缓存'
+        return ''
+
+    def reload_live_catalog(target_index=None):
+        nonlocal catalog, audio_index, index_path
+        resolved = Path(target_index or index_path or base_root / 'official-current-index.json')
+        if target_index is not None:
+            index_path = resolved
+        new_catalog = Catalog(json.loads(resolved.read_text(encoding='utf-8')), diff_root=base_root)
+        with downloads.lock:
+            if any(j['status'] in ACTIVE_JOB_STATUSES for j in downloads.jobs.values()):
+                return None
+            if audio_index:
+                audio_index.close()
+                audio_index = AudioIndex(new_catalog, audio_index.root, audio_index.cache)
+                audio_index.start()
+            catalog = new_catalog
+            downloads.catalog = new_catalog
+            thumbnails.catalog = new_catalog
+            if previews:
+                previews.catalog = new_catalog
+            if listens:
+                listens.catalog = new_catalog
+            if motions:
+                motions.catalog = new_catalog
+            if images:
+                images.catalog = new_catalog
+        return catalog
+
+    def settings_payload():
+        report = None
+        report_path = base_root / 'update-report.json'
+        if report_path.is_file():
+            try:
+                report = json.loads(report_path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                report = None
+        with update_lock:
+            state_copy = dict(update_state)
+        return {
+            'catalog': catalog.metadata(),
+            'update_report': report,
+            'update_state': state_copy,
+            'cache': scsp_cache.inspect_cache(downloads.cache, base_root / 'wardrobe-thumbnails'),
+            'busy_reason': active_work_reason(),
+        }
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             if args and str(args[1]) not in ("200", "304"):
@@ -466,6 +595,15 @@ def make_handler(catalog, downloads, index_path=None, previews=None, listens=Non
                     return self.file_response(images.root/job['key']/'image.png','image/png',cache_control='no-store')
                 if parsed.path == "/api/meta":
                     return self.json_response(catalog.metadata())
+                if parsed.path == '/api/settings':
+                    return self.json_response(settings_payload())
+                if parsed.path == '/api/latest-diff':
+                    return self.json_response({**catalog.diff_summary, 'removed': catalog.diff_removed[:200], 'removed_total': len(catalog.diff_removed)})
+                if parsed.path == '/api/cache':
+                    return self.json_response(scsp_cache.inspect_cache(downloads.cache, base_root / 'wardrobe-thumbnails'))
+                if parsed.path == '/api/update':
+                    with update_lock:
+                        return self.json_response(dict(update_state))
                 if parsed.path == '/api/wardrobe/meta':
                     return self.json_response(catalog.wardrobe.metadata())
                 if parsed.path == '/api/wardrobe':
@@ -477,7 +615,7 @@ def make_handler(catalog, downloads, index_path=None, previews=None, listens=Non
                     return self.file_response(thumbnails.get(params.get('id','')), 'image/png', cache_control=policy)
                 if parsed.path == "/api/resources":
                     return self.json_response(catalog.search(params.get("q", "")[:300], params.get("category", ""),
-                        params.get("type", ""), params.get("character", ""), int(params.get("page", 1)), params.get("sort", "name"), params.get("scope", "")))
+                        params.get("type", ""), params.get("character", ""), int(params.get("page", 1)), params.get("sort", "name"), params.get("scope", ""), params.get("diff", "")))
                 if parsed.path == "/api/songs":
                     query = params.get("q", "").casefold()
                     return self.json_response([s for s in catalog.songs if query in ' '.join(
@@ -624,25 +762,83 @@ def make_handler(catalog, downloads, index_path=None, previews=None, listens=Non
                     if action != 'start': raise ValueError('未知角色索引操作')
                     return self.json_response(audio_index.start(), 202)
                 if self.path == '/api/reload':
-                    new_catalog = Catalog(json.loads(Path(index_path or ROOT / 'official-current-index.json').read_text(encoding='utf-8')))
-                    with downloads.lock:
-                        if any(j['status'] in ('queued', 'running', 'canceling', 'exporting', 'packaging') for j in downloads.jobs.values()):
-                            return self.json_response({'error': '有活动下载任务，请完成后再重载目录'}, 409)
-                        if audio_index:
-                            audio_index.close()
-                            audio_index = AudioIndex(new_catalog, audio_index.root, audio_index.cache)
-                            audio_index.start()
-                        catalog = new_catalog
-                        downloads.catalog = new_catalog
-                        if previews:
-                            previews.catalog = new_catalog
-                        if listens:
-                            listens.catalog = new_catalog
-                        if motions:
-                            motions.catalog = new_catalog
-                        if images:
-                            images.catalog = new_catalog
+                    reloaded = reload_live_catalog()
+                    if reloaded is None:
+                        return self.json_response({'error': '有活动下载任务，请完成后再重载目录'}, 409)
+                    with update_lock:
+                        update_state['pending_reload'] = False
                     return self.json_response({'reloaded': True, 'entry_count': len(catalog.entries), 'song_count': len(catalog.songs)})
+                if self.path == '/api/cache/clear':
+                    busy = active_work_reason()
+                    if busy:
+                        return self.json_response({'error': busy + '，暂时不能清理缓存'}, 409)
+                    result = scsp_cache.clear_cache(
+                        downloads.cache,
+                        mode=body.get('mode', 'all'),
+                        max_mb=body.get('max_mb'),
+                        include_thumbnails=bool(body.get('include_thumbnails', False)),
+                        thumbnails_dir=base_root / 'wardrobe-thumbnails',
+                    )
+                    return self.json_response(result)
+                if self.path == '/api/update':
+                    gv, rv = scsp_update.parse_version_inputs(
+                        body.get('game_version', ''),
+                        body.get('resource_version', ''),
+                        body.get('console_log', ''),
+                    )
+                    if active_download_jobs():
+                        return self.json_response({'error': '有活动下载任务，请完成后再更新资源索引'}, 409)
+                    lock_file = base_root / '.update.lock'
+                    with update_lock:
+                        if update_state['status'] == 'running':
+                            return self.json_response({'error': '资源索引正在更新中，请稍候'}, 409)
+                        try:
+                            with lock_file.open('x', encoding='utf-8') as handle:
+                                handle.write(json.dumps(dict(game_version=gv, resource_version=rv)))
+                        except FileExistsError:
+                            return self.json_response({'error': '已有更新任务或上次异常退出的 .update.lock 锁文件'}, 409)
+                        update_state.update(
+                            status='running', phase='validating', label='准备更新资源索引',
+                            step=0, total=6, game_version=gv, resource_version=rv,
+                            error='', pending_reload=False, report=None,
+                        )
+
+                    def run_update():
+                        def on_progress(phase, label, step, total):
+                            with update_lock:
+                                update_state.update(phase=phase, label=label, step=step, total=total)
+
+                        try:
+                            report = scsp_update.update(gv, rv, root=base_root, progress=on_progress)
+                            with update_lock:
+                                update_state.update(phase='reloading', label='正在重载下载器索引', step=6, total=6)
+                            reloaded = reload_live_catalog(base_root / 'official-current-index.json')
+                            with update_lock:
+                                update_state.update(
+                                    status='completed',
+                                    phase='completed',
+                                    label='索引已更新并重载' if reloaded else '索引已发布（有活动下载，稍后请点重载）',
+                                    step=6,
+                                    total=6,
+                                    error='',
+                                    pending_reload=(reloaded is None),
+                                    report=report,
+                                )
+                        except Exception as exc:
+                            with update_lock:
+                                update_state.update(
+                                    status='failed',
+                                    phase='failed',
+                                    label='更新失败，旧索引已保留',
+                                    error=str(exc),
+                                    pending_reload=False,
+                                )
+                        finally:
+                            lock_file.unlink(missing_ok=True)
+
+                    threading.Thread(target=run_update, daemon=True).start()
+                    with update_lock:
+                        return self.json_response(dict(update_state), 202)
                 if self.path == "/api/plan":
                     return self.json_response(plan_summary(catalog.plan(body)))
                 if self.path == "/api/download":
@@ -738,7 +934,7 @@ def show_web_url(port, on_ready):
 
 def main(on_ready=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--index", type=Path, default=(ROOT / "official-current-index.json" if (ROOT / "official-current-index.json").is_file() else ROOT / "latest-index.json"))
+    parser.add_argument("--index", type=Path, default=None)
     parser.add_argument("--port", type=int, help="固定端口；不指定时优先使用 8765，不可用则自动选择")
     parser.add_argument("--out", type=Path, default=ROOT / "web-downloads")
     args = parser.parse_args()
@@ -757,9 +953,24 @@ def main(on_ready=None):
         return serve_web(args, lock, on_ready)
 
 
+def _default_index_path():
+    official = ROOT / "official-current-index.json"
+    if official.is_file():
+        return official
+    latest = ROOT / "latest-index.json"
+    if latest.is_file():
+        return latest
+    return None
+
+
 def serve_web(args, lock, on_ready):
     print("正在加载本地资源索引…", flush=True)
-    catalog = Catalog(json.loads(args.index.read_text(encoding="utf-8")))
+    selected_index = args.index if args.index is not None else _default_index_path()
+    if selected_index is None:
+        index_data = dict(EMPTY_CATALOG)
+    else:
+        index_data = json.loads(selected_index.read_text(encoding="utf-8"))
+    catalog = Catalog(index_data)
     downloads = Downloads(catalog, args.out, ROOT / ".scsp-cache")
     previews = Previews(catalog, ROOT / 'model-previews', ROOT / '.scsp-cache')
     listens = Listens(catalog, ROOT / 'audio-previews', ROOT / '.scsp-cache')
@@ -768,7 +979,7 @@ def serve_web(args, lock, on_ready):
     audio_index = AudioIndex(catalog, ROOT / 'audio-index', ROOT / '.scsp-cache')
     server = None
     try:
-        handler = make_handler(catalog, downloads, args.index, previews, listens, motions, audio_index, images)
+        handler = make_handler(catalog, downloads, selected_index, previews, listens, motions, audio_index, images)
         try:
             server = bind_local_server(args.port, handler)
         except OSError as error:

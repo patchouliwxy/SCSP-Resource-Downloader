@@ -4,7 +4,7 @@ const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;
 const format=n=>new Intl.NumberFormat("zh-CN").format(n||0);
 const bytes=n=>n<1024?`${n} B`:n<1048576?`${(n/1024).toFixed(1)} KiB`:`${(n/1048576).toFixed(2)} MiB`;
 const icons={head:"♙",hair:"〰",dress:"◇",accessory:"✧",dance:"♫",animation:"▷",expression:"☺",audio:"♬",texture:"▧",other:"▱"};
-const state={view:"library",category:"",page:1,total:0,meta:null,rows:new Map(),selected:new Map(),song:null,jobs:[],plan:null,sceneFormat:"unity",requestSequence:0};
+const state={view:"library",category:"",page:1,total:0,meta:null,rows:new Map(),selected:new Map(),song:null,jobs:[],plan:null,sceneFormat:"unity",diffMode:"all",requestSequence:0};
 try{const saved=JSON.parse(localStorage.getItem("scsp-selection")||"{}");state.selected=new Map((saved.items||[]).map(r=>[r.id,r]));state.song=saved.song||null;}catch{}
 const finishedStatuses=["completed","failed","canceled","interrupted"];
 let cleanupIds=[];
@@ -27,11 +27,11 @@ function renderBasket(){
 }
 function syncCards(){document.querySelectorAll(".resource-card").forEach(card=>{const selected=state.selected.has(card.dataset.id);card.classList.toggle("selected",selected);const b=card.querySelector(".select-card");b.textContent=selected?"✓":"+";b.setAttribute("aria-pressed",String(selected));});}
 function toggleResource(row){if(state.selected.has(row.id))state.selected.delete(row.id);else{if(state.selected.size>=100){toast("最多选择100个资源；歌曲配套会自动加入计划");return;}state.selected.set(row.id,row);}save();renderBasket();syncCards();}
-function resourceCard(r){const color=(r.scope==="audio"||["dance","animation"].includes(r.category))?"blue-cover":["dress","accessory","expression"].includes(r.category)?"rose-cover":"";const chosen=state.selected.has(r.id);return `<article class="resource-card ${chosen?"selected":""}" data-id="${esc(r.id)}"><div class="resource-cover ${color}"><span class="cover-label">${esc(r.type.toUpperCase())}</span><button class="select-card" aria-label="选择 ${esc(r.name)}" aria-pressed="${chosen}">${chosen?"✓":"+"}</button></div><div class="card-body"><h3 title="${esc(r.name)}">${esc(r.display_name||r.name)}</h3>${r.display_name?`<small class="resource-code">${esc(r.name)}</small>`:""}${r.related_song_titles?.length?`<small class="resource-code">使用曲：${r.related_song_titles.slice(0,3).map(esc).join("、")}${r.related_song_titles.length>3?" 等 "+r.related_song_titles.length+" 首":""}</small>`:""}<div class="card-tags"><span class="tag">${esc(categoryName(r.category))}</span>${r.character?`<span class="tag">${esc(r.character_name||characterLabel(r.character))} · ${esc(r.character)}</span>`:""}</div>${r.category==="audio_story"?`<div class="card-tags">${(r.audio_characters||[]).map(c=>`<span class="tag">${esc(c.name)} · ${c.cue_count} Cue</span>`).join("")}${r.audio_indexed?`<span class="tag">${r.audio_cue_count} 个 Cue</span>`:`<span class="tag">角色索引尚未完成</span>`}</div>`:""}<div class="card-meta"><span>${bytes(r.size)} · ${r.dependencies} 个依赖</span>${["head","hair","dress","accessory"].includes(r.category)?`<button class="preview-model-button">3D 预览</button>`:""}${["png","jpg","jpeg"].includes(r.type)?`<button class="preview-image-button">图片预览</button>`:""}${r.motion_preview?`<button class="preview-motion-button">动作预览</button>`:""}${["acb","awb"].includes(r.type)?`<button class="listen-resource-button">试听</button>`:""}<button class="detail-button">详情 ↗</button></div></div></article>`;}
+function resourceCard(r){const color=(r.scope==="audio"||["dance","animation"].includes(r.category))?"blue-cover":["dress","accessory","expression"].includes(r.category)?"rose-cover":"";const chosen=state.selected.has(r.id);const diffTag=r.diff_status==="added"?'<span class="tag diff-tag-added">新增</span>':r.diff_status==="updated"?'<span class="tag diff-tag-updated">变更</span>':"";return `<article class="resource-card ${chosen?"selected":""}" data-id="${esc(r.id)}"><div class="resource-cover ${color}"><span class="cover-label">${esc(r.type.toUpperCase())}</span><button class="select-card" aria-label="选择 ${esc(r.name)}" aria-pressed="${chosen}">${chosen?"✓":"+"}</button></div><div class="card-body"><h3 title="${esc(r.name)}">${esc(r.display_name||r.name)}</h3>${r.display_name?`<small class="resource-code">${esc(r.name)}</small>`:""}${r.related_song_titles?.length?`<small class="resource-code">使用曲：${r.related_song_titles.slice(0,3).map(esc).join("、")}${r.related_song_titles.length>3?" 等 "+r.related_song_titles.length+" 首":""}</small>`:""}<div class="card-tags">${diffTag}<span class="tag">${esc(categoryName(r.category))}</span>${r.character?`<span class="tag">${esc(r.character_name||characterLabel(r.character))} · ${esc(r.character)}</span>`:""}</div>${r.category==="audio_story"?`<div class="card-tags">${(r.audio_characters||[]).map(c=>`<span class="tag">${esc(c.name)} · ${c.cue_count} Cue</span>`).join("")}${r.audio_indexed?`<span class="tag">${r.audio_cue_count} 个 Cue</span>`:`<span class="tag">角色索引尚未完成</span>`}</div>`:""}<div class="card-meta"><span>${bytes(r.size)} · ${r.dependencies} 个依赖</span>${["head","hair","dress","accessory"].includes(r.category)?`<button class="preview-model-button">3D 预览</button>`:""}${["png","jpg","jpeg"].includes(r.type)?`<button class="preview-image-button">图片预览</button>`:""}${r.motion_preview?`<button class="preview-motion-button">动作预览</button>`:""}${["acb","awb"].includes(r.type)?`<button class="listen-resource-button">试听</button>`:""}<button class="detail-button">详情 ↗</button></div></div></article>`;}
 async function showDetail(id){
  try{const e=await api("/api/resource?id="+encodeURIComponent(id));$("detail-body").innerHTML=`<p class="detail-name">${esc(e.display_name||e.name)}</p>${e.display_name?`<div class="source-row"><span>原始文件名</span><strong>${esc(e.name)}</strong></div>`:""}${e.scene_title_basis?`<div class="source-row"><span>名称 / 关联依据</span><strong>${esc(e.scene_title_basis)}</strong></div>`:""}<div class="source-row"><span>完整资源 ID</span><strong>${esc(e.id)}</strong></div><div class="source-row"><span>类别 / 类型</span><strong>${esc(categoryName(e.category))} / ${esc(e.type)}</strong></div><div class="source-row"><span>原始下载体积</span><strong>${bytes(e.size)}</strong></div><div class="source-row"><span>角色编号</span><strong>${e.character?esc(e.character)+"（按名称推断）":e.category==="audio_story"?"见下方包内 Cue 角色标签":"未识别"}</strong></div><div class="source-row"><span>分类依据</span><strong>${esc(e.category_basis||"未提供")}</strong></div>${e.scope==="scene"?`<p class="source-note">选择 .unity 场景后，可在下载计划中选择 Unity 工程或单个 FBX。每个场景对应一个 FBX，包含可导出的几何、层级、基础材质与贴图。游戏脚本与 Shader 源码未恢复，显示效果和动态演出需要适配；版本要求见包内说明。场景模型部件单独选择时不生成整套场景。</p>`:""}${e.category==="audio_story"?`<div id="cue-index-detail" data-id="${esc(e.id)}">读取包内 Cue 索引…</div>`:""}<details open><summary>目录声明的依赖 · ${e.dependencies.length}</summary><ul>${e.dependencies.map(d=>`<li>${esc(d)}</li>`).join("")||"<li>没有声明依赖</li>"}</ul></details><details><summary>包内地址 · ${e.contents.length}</summary><ul>${e.contents.map(c=>`<li>${esc(c)}</li>`).join("")||"<li>索引未提供包内地址</li>"}</ul></details><p class="source-note">下载计划会递归解析依赖。这里展示的是目录记录；依赖是否能在当前索引中找到，请以计划的缺项结果为准。</p>`;$("detail-dialog").showModal();if(e.category==="audio_story")loadCueDetail(e.id);}catch(e){toast(e.message);}
 }
-const libraryViews=["library","motions","scenes","audios"];
+const libraryViews=["library","motions","scenes","audios","updates"];
 const viewScope=()=>({motions:"motion",scenes:"scene",audios:"audio"}[state.view]||"");
 function renderCategories(){
  if(!state.meta)return;
@@ -44,9 +44,9 @@ function renderCategories(){
  document.querySelectorAll("[data-category]").forEach(b=>b.onclick=()=>{state.category=b.dataset.category;$("search").value="";$("type").value="";setView(libraryViews.includes(state.view)?state.view:"library");});
 }
 async function loadResources(){
- const sequence=++state.requestSequence;const params=new URLSearchParams({q:$("search").value,category:state.category,scope:viewScope(),type:$("type").value,character:$("character").value,page:state.page,sort:$("sort").value});
+ const sequence=++state.requestSequence;const params=new URLSearchParams({q:$("search").value,category:state.category,scope:viewScope(),type:$("type").value,character:$("character").value,page:state.page,sort:$("sort").value,diff:state.view==="updates"?state.diffMode:""});
  $("results").setAttribute("aria-busy","true");
- try{const data=await api("/api/resources?"+params);if(sequence!==state.requestSequence||!libraryViews.includes(state.view))return;state.total=data.total;state.rows=new Map(data.items.map(r=>[r.id,r]));$("results").className="resource-grid";$("results").innerHTML=data.items.map(resourceCard).join("")||`<div class="empty-state">没有找到匹配资源<br><small>尝试资源名片段、歌曲代码，或清除类型与角色筛选。</small></div>`;$("result-count").textContent=format(data.total)+" 项";$("result-title").textContent=state.category?categoryName(state.category):({motions:"全部动作与演出",scenes:"全部场景与背景",audios:"全部音频资源"}[state.view]||"全部资源");$("pagination").hidden=data.total<=30;$("page-label").textContent=`${state.page} / ${Math.max(1,Math.ceil(data.total/30))}`;$("prev-page").disabled=state.page<=1;$("next-page").disabled=state.page*30>=data.total;document.querySelectorAll(".resource-card").forEach(card=>{card.querySelector(".select-card").onclick=()=>toggleResource(state.rows.get(card.dataset.id));card.querySelector(".detail-button").onclick=()=>showDetail(card.dataset.id);card.querySelector(".preview-image-button")?.addEventListener("click",()=>openImagePreview(state.rows.get(card.dataset.id)));card.querySelector(".preview-motion-button")?.addEventListener("click",()=>openMotionPreview(state.rows.get(card.dataset.id)));card.querySelector(".listen-resource-button")?.addEventListener("click",()=>openAudioListen(state.rows.get(card.dataset.id)));card.querySelector(".preview-model-button")?.addEventListener("click",()=>openModelPreview(state.rows.get(card.dataset.id)));});}catch(e){if(sequence===state.requestSequence){$("results").innerHTML=`<div class="empty-state">${esc(e.message)}</div>`;toast(e.message);}}finally{$("results").setAttribute("aria-busy","false");}
+ try{const data=await api("/api/resources?"+params);if(sequence!==state.requestSequence||!libraryViews.includes(state.view))return;state.total=data.total;state.rows=new Map(data.items.map(r=>[r.id,r]));$("results").className="resource-grid";$("results").innerHTML=data.items.map(resourceCard).join("")||`<div class="empty-state">没有找到匹配资源<br><small>尝试资源名片段、歌曲代码，或清除类型与角色筛选。</small></div>`;$("result-count").textContent=format(data.total)+" 项";$("result-title").textContent=state.category?categoryName(state.category):({motions:"全部动作与演出",scenes:"全部场景与背景",audios:"全部音频资源",updates:"最新一次版本更新"}[state.view]||"全部资源");$("pagination").hidden=data.total<=30;$("page-label").textContent=`${state.page} / ${Math.max(1,Math.ceil(data.total/30))}`;$("prev-page").disabled=state.page<=1;$("next-page").disabled=state.page*30>=data.total;document.querySelectorAll(".resource-card").forEach(card=>{card.querySelector(".select-card").onclick=()=>toggleResource(state.rows.get(card.dataset.id));card.querySelector(".detail-button").onclick=()=>showDetail(card.dataset.id);card.querySelector(".preview-image-button")?.addEventListener("click",()=>openImagePreview(state.rows.get(card.dataset.id)));card.querySelector(".preview-motion-button")?.addEventListener("click",()=>openMotionPreview(state.rows.get(card.dataset.id)));card.querySelector(".listen-resource-button")?.addEventListener("click",()=>openAudioListen(state.rows.get(card.dataset.id)));card.querySelector(".preview-model-button")?.addEventListener("click",()=>openModelPreview(state.rows.get(card.dataset.id)));});}catch(e){if(sequence===state.requestSequence){$("results").innerHTML=`<div class="empty-state">${esc(e.message)}</div>`;toast(e.message);}}finally{$("results").setAttribute("aria-busy","false");}
 }
 async function loadSongs(){
  const sequence=++state.requestSequence;
@@ -63,17 +63,38 @@ function renderJobs(){
  document.querySelectorAll("[data-cancel]").forEach(b=>b.onclick=async()=>{try{await api(`/api/jobs/${b.dataset.cancel}/cancel`,{});await pollJobs();}catch(e){toast(e.message);}});
 }
 async function pollJobs(){try{state.jobs=await api("/api/jobs");$("job-nav-count").textContent=state.jobs.length;if(state.view==="jobs")renderJobs();}catch{}}
+async function loadUpdatesBanner(){
+ try{
+  const d=await api("/api/latest-diff");
+  if(state.view!=="updates")return;
+  if(!d.available){
+   $("updates-banner").hidden=false;
+   $("updates-banner").innerHTML=`<div class="updates-banner-head"><strong>暂无增量更新内容</strong><span>首次全量建立索引不展示差量列表，后续版本升级后将在这里列出新增与变更资源。</span></div>`;
+   return;
+  }
+  const fromRv=(d.from_resource_version||"").split("@")[0];
+  const toRv=(d.to_resource_version||"").split("@")[0];
+  const removedList=d.removed_total?`<details><summary>已从新索引移除 · ${format(d.removed_total)} 项${d.removed_total>200?"（展示前 200 项）":""}</summary><ul>${(d.removed||[]).map(item=>`<li>${esc(item.name)}（${esc(item.type)} · ${bytes(item.size||0)}）</li>`).join("")}</ul></details>`:"";
+  $("updates-banner").hidden=false;
+  $("updates-banner").innerHTML=`<div class="updates-banner-head"><strong>${esc(d.from_game_version||"—")} (${esc(fromRv)}) → ${esc(d.to_game_version||"—")} (${esc(toRv)})</strong><span>新增 ${format(d.added_count)} · 变更 ${format(d.updated_count)} · 移除 ${format(d.removed_count)}</span></div><div class="diff-tabs"><button type="button" data-diff-mode="all" class="${state.diffMode==="all"?"active":""}">全部变更 (${format(d.total_changed)})</button><button type="button" data-diff-mode="added" class="${state.diffMode==="added"?"active":""}">仅新增 (${format(d.added_count)})</button><button type="button" data-diff-mode="updated" class="${state.diffMode==="updated"?"active":""}">仅变更 (${format(d.updated_count)})</button></div>${removedList}`;
+  $("updates-banner").querySelectorAll("[data-diff-mode]").forEach(btn=>{
+   btn.onclick=()=>{state.diffMode=btn.dataset.diffMode;state.page=1;loadUpdatesBanner();loadResources();};
+  });
+ }catch(e){toast(e.message);}
+}
 function setView(view){
  state.view=view;state.requestSequence++;state.page=1;
  const library=libraryViews.includes(view);
- const title={library:"资源库",motions:"动作库",scenes:"场景库",audios:"音频库",songs:"歌曲动作",jobs:"下载任务"}[view];
+ const title={library:"资源库",motions:"动作库",scenes:"场景库",audios:"音频库",songs:"歌曲动作",updates:"最新更新",jobs:"下载任务"}[view];
  document.querySelectorAll("[data-view]").forEach(b=>b.classList.toggle("active",b.dataset.view===view));
  $("breadcrumb").textContent=title;$("page-title").textContent=title;
  $("audio-role-tools").hidden=view!=="audios";if(view==="audios")pollAudioRoles();$("job-cleanup-tools").hidden=view!=="jobs";$("resource-tools").hidden=view==="jobs";
+ $("updates-banner").hidden=view!=="updates";
  document.querySelector(".filters").hidden=!library;$("quick-search").hidden=view!=="library";$("pagination").hidden=!library;
  $("categories").hidden=!library;document.querySelector(".category-heading").hidden=!library;
- $("result-hint").textContent=view==="songs"?"默认角色来自歌曲编队，站位编号不是角色编号":view==="audios"?"按资源包统计，非音轨数量；用途按命名分类":view==="scenes"?"选择 Unity 工程或单个 FBX；支持按官方曲名搜索":view==="motions"?"用途按命名规则分类，详情可查看依据":"选择资源后可查看依赖计划";
+ $("result-hint").textContent=view==="songs"?"默认角色来自歌曲编队，站位编号不是角色编号":view==="audios"?"按资源包统计，非音轨数量；用途按命名分类":view==="scenes"?"选择 Unity 工程或单个 FBX；支持按官方曲名搜索":view==="motions"?"用途按命名规则分类，详情可查看依据":view==="updates"?"仅展示最近一次版本更新的新增与变更资源；可直接加入下载清单":"选择资源后可查看依赖计划";
  renderCategories();
+ if(view==="updates")loadUpdatesBanner();
  if(library)loadResources();else if(view==="songs")loadSongs();else pollJobs();
 }
 
@@ -105,7 +126,25 @@ $("category-filter").onchange=()=>{state.category=$("category-filter").value;sta
 $("source-button").onclick=showSource;$("coverage-source").onclick=showSource;
 $("refresh-button").onclick=()=>{if(state.view==="jobs")pollJobs();else if(state.view==="songs")loadSongs();else loadResources();};
 document.addEventListener("keydown",e=>{if(e.key==="/"&&!document.querySelector("dialog[open]")&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)){e.preventDefault();$("search").focus();}});
-async function init(){renderBasket();try{state.meta=await api("/api/meta");const m=state.meta;$("named-count").textContent=format(m.mapped_files??m.entry_count);$("song-count").textContent=m.song_count;$("song-nav-count").textContent=m.song_count;$("unmapped-count").textContent=format(m.unmapped_files??0);$("snapshot-pill").textContent=(m.source_kind==="public_snapshot"?"公开快照 ":"资源版本 ")+m.resource_version.split("@")[0];$("coverage-note").textContent=m.source_kind==="public_snapshot"?`已命名 ${format(m.mapped_files)} / ${format(m.snapshot_files)} 个文件。名称索引不完整，公开快照不代表官方实时最新版本。`:"当前目录由游戏内完整版本参数直接解析官方CDN取得；不代表已自动检查后续更新。";$("motion-nav-count").textContent=format(m.scope_counts?.motion);$("scene-nav-count").textContent=format(m.scope_counts?.scene);$("audio-nav-count").textContent=format(m.scope_counts?.audio);renderCategories();$("character").insertAdjacentHTML("beforeend",m.characters.map(c=>`<option value="${esc(c)}">${esc(characterLabel(c))} · ${esc(c)}</option>`).join(""));$("type").insertAdjacentHTML("beforeend",m.types.map(t=>`<option value="${esc(t)}">.${esc(t)}</option>`).join(""));await Promise.all([loadResources(),pollJobs()]);const initialView=location.hash.slice(1);if(["songs","jobs","motions","scenes","audios"].includes(initialView))setView(initialView);setInterval(pollJobs,2500);setInterval(pollAudioRoles,5000);}catch(e){$("results").innerHTML=`<div class="empty-state">无法加载资源索引<br>${esc(e.message)}</div>`;toast(e.message);}}
+async function loadCatalogData(){
+ state.meta=await api("/api/meta");const m=state.meta;$("named-count").textContent=format(m.mapped_files??m.entry_count);$("song-count").textContent=m.song_count;$("song-nav-count").textContent=m.song_count;$("unmapped-count").textContent=format(m.unmapped_files??0);
+ $("snapshot-pill").textContent=m.source_kind==="empty"?"尚未建立索引":(m.source_kind==="public_snapshot"?"公开快照 ":"资源版本 ")+m.resource_version.split("@")[0];
+ $("coverage-note").textContent=m.source_kind==="empty"?"当前没有可用索引，请点击右上角“⚙ 设置”拉取官方资源目录。":m.source_kind==="public_snapshot"?`已命名 ${format(m.mapped_files)} / ${format(m.snapshot_files)} 个文件。名称索引不完整，公开快照不代表官方实时最新版本。`:"当前目录由游戏内完整版本参数直接解析官方CDN取得；不代表已自动检查后续更新。";
+ $("motion-nav-count").textContent=format(m.scope_counts?.motion);$("scene-nav-count").textContent=format(m.scope_counts?.scene);$("audio-nav-count").textContent=format(m.scope_counts?.audio);
+ const hasDiff=Boolean(m.latest_diff?.available);
+ $("updates-nav-button").hidden=!hasDiff;
+ $("updates-nav-count").textContent=hasDiff?format(m.latest_diff.total_changed):"0";
+ if(!hasDiff&&state.view==="updates"){setView("library");return;}
+ renderCategories();
+ const prevCharacter=$("character").value,prevType=$("type").value;
+ $("character").innerHTML='<option value="">所有角色编号</option>'+m.characters.map(c=>`<option value="${esc(c)}">${esc(characterLabel(c))} · ${esc(c)}</option>`).join("");
+ $("type").innerHTML='<option value="">所有文件类型</option>'+m.types.map(t=>`<option value="${esc(t)}">.${esc(t)}</option>`).join("");
+ if(m.characters.includes(prevCharacter))$("character").value=prevCharacter;
+ if(m.types.includes(prevType))$("type").value=prevType;
+ if(state.view==="updates")await loadUpdatesBanner();
+ if(state.view==="songs")await loadSongs();else if(libraryViews.includes(state.view))await loadResources();
+}
+async function init(){renderBasket();try{await loadCatalogData();await pollJobs();const initialView=location.hash.slice(1);if(["songs","jobs","motions","scenes","audios"].includes(initialView)||(initialView==="updates"&&state.meta?.latest_diff?.available))setView(initialView);if(initialView==="settings")openSettings();setInterval(pollJobs,2500);setInterval(pollAudioRoles,5000);}catch(e){$("results").innerHTML=`<div class="empty-state">无法加载资源索引<br>${esc(e.message)}</div>`;toast(e.message);}}
 init();
 
 function cleanupMode(){
@@ -275,3 +314,99 @@ $("listen-player").addEventListener("error",async()=>{
  const track=Number($("listen-track").value);
  try{const r=await fetch(`/api/listens/${currentListenKey}/track/${track}`);if(!r.ok){const e=await r.json();$("audio-listen-status").textContent="音轨解码失败："+e.error;}else $("audio-listen-status").textContent="浏览器播放失败，请切换音轨或下载 WAV 检查。";}catch(e){$("audio-listen-status").textContent="试听连接失败："+e.message;}
 });
+
+let updatePollTimer=null;
+function renderUpdateState(u){
+ if(!u)return;
+ const running=u.status==="running";
+ $("start-update-button").disabled=running;
+ $("reload-index-button").hidden=!u.pending_reload;
+ $("update-progress-wrap").hidden=u.status==="idle"&&!u.label;
+ const ratio=u.total?Math.min(100,Math.max(0,(u.step||0)/u.total*100)):0;
+ $("update-progress-bar").style.width=(u.status==="completed"?100:ratio)+"%";
+ $("update-status-text").textContent=u.label?(u.step&&u.total&&running?`${u.label}（${u.step}/${u.total}）`:u.label):"";
+ $("update-error").textContent=u.status==="failed"?(u.error||"更新失败"):"";
+}
+function renderCacheStats(cache){
+ if(!cache)return;
+ $("cache-total-bytes").textContent=bytes(cache.cached_bytes||0);
+ $("cache-file-count").textContent=`${format(cache.cached_files||0)} 个缓存包${cache.exists?"":"（目录尚未创建）"}`;
+ $("cache-temp-bytes").textContent=bytes(cache.temp_bytes||0);
+ $("cache-temp-count").textContent=`${format(cache.temp_files||0)} 个临时文件`;
+ const thumbs=cache.thumbnails;
+ $("cache-thumb-bytes").textContent=thumbs?bytes(thumbs.bytes||0):"—";
+ $("cache-thumb-count").textContent=thumbs?`${format(thumbs.files||0)} 张缩略图`:"—";
+ $("cache-path-note").textContent="缓存路径："+(cache.cache_path||"");
+}
+function renderSettings(data){
+ const c=data.catalog||{};
+ const rv=(c.resource_version||"").split("@")[0]||"—";
+ $("settings-current-version").textContent=c.source_kind==="empty"?"未建立索引":`${c.game_version||"—"} / ${rv}`;
+ const rows=[
+  ["客户端 / 资源版本",c.source_kind==="empty"?"尚未建立索引":`${c.game_version||"—"} · ${c.resource_version||"—"}`],
+  ["索引条目 / 歌曲动作",`${format(c.entry_count||0)} 条 · ${format(c.song_count||0)} 个歌曲文件族`],
+  ["SHA-256 校验覆盖",c.entry_count?`${format(c.sha256_covered_entries||0)} / ${format(c.entry_count)}`:"—"],
+  ["最近更新记录",data.update_report?`${data.update_report.game_version||"—"} / ${(data.update_report.resource_version||"").split("@")[0]}（${data.update_report.status||"—"}）`:"暂无记录"]
+ ];
+ $("settings-version-summary").innerHTML=rows.map(([k,v])=>`<div class="source-row"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`).join("");
+ renderCacheStats(data.cache);
+ renderUpdateState(data.update_state);
+ const busy=data.busy_reason||"";
+ $("cache-busy-note").hidden=!busy;
+ $("cache-busy-note").textContent=busy?busy+"，暂不可清理缓存或更新索引。":"";
+ ["trim-cache-button","clean-temp-cache-button","clear-all-cache-button"].forEach(id=>$(id).disabled=Boolean(busy));
+ if(data.update_state?.status==="running"&&!updatePollTimer)startUpdatePolling();
+}
+async function refreshSettings(){
+ try{const data=await api("/api/settings");renderSettings(data);}catch(e){toast("读取设置失败："+e.message);}
+}
+async function openSettings(){
+ $("update-error").textContent="";$("cache-error").textContent="";$("cache-status-text").hidden=true;
+ $("settings-dialog").showModal();await refreshSettings();
+}
+function startUpdatePolling(){
+ clearTimeout(updatePollTimer);
+ updatePollTimer=setTimeout(async()=>{
+  updatePollTimer=null;
+  try{
+   const u=await api("/api/update");renderUpdateState(u);
+   if(u.status==="running"){startUpdatePolling();return;}
+   if(u.status==="completed"){toast("资源索引已更新"+(u.pending_reload?"，请稍后重载":""));await Promise.all([refreshSettings(),loadCatalogData()]);}
+   else if(u.status==="failed"){await refreshSettings();}
+  }catch(e){$("update-error").textContent=e.message;}
+ },700);
+}
+$("settings-button").onclick=openSettings;
+$("refresh-cache-button").onclick=refreshSettings;
+$("settings-dialog").addEventListener("close",()=>{clearTimeout(updatePollTimer);updatePollTimer=null;if(location.hash==="#settings")history.replaceState(null,"",location.pathname+location.search);});
+$("start-update-button").onclick=async()=>{
+ $("update-error").textContent="";$("start-update-button").disabled=true;
+ try{
+  const stateUpdate=await api("/api/update",{
+   console_log:$("update-console-log").value,
+   game_version:$("update-game-version").value,
+   resource_version:$("update-resource-version").value
+  });
+  renderUpdateState(stateUpdate);startUpdatePolling();
+ }catch(e){$("update-error").textContent=e.message;$("start-update-button").disabled=false;}
+};
+$("reload-index-button").onclick=async()=>{
+ try{await api("/api/reload",{});toast("已重载最新资源索引");await Promise.all([refreshSettings(),loadCatalogData()]);}catch(e){$("update-error").textContent=e.message;}
+};
+async function runCacheCleanup(mode){
+ $("cache-error").textContent="";$("cache-status-text").hidden=true;
+ if(mode==="all"&&!window.confirm("确认清空 .scsp-cache 共享原始缓存吗？已完成任务的交付文件不受影响。"))return;
+ const payload={mode,include_thumbnails:mode==="all"&&$("cache-include-thumbnails").checked};
+ if(mode==="budget"){payload.max_mb=Number($("cache-budget-mb").value);}
+ try{
+  const result=await api("/api/cache/clear",payload);
+  renderCacheStats(result.stats);
+  const parts=[`已删除 ${format(result.removed_files)} 个缓存文件，释放 ${bytes(result.freed_bytes)}`];
+  if(result.removed_thumbnails)parts.push(`清理缩略图 ${format(result.removed_thumbnails)} 张（${bytes(result.freed_thumbnail_bytes)}）`);
+  $("cache-status-text").textContent=parts.join("；")+"。";$("cache-status-text").hidden=false;
+  toast("缓存清理完成");
+ }catch(e){$("cache-error").textContent=e.message;}
+}
+$("trim-cache-button").onclick=()=>runCacheCleanup("budget");
+$("clean-temp-cache-button").onclick=()=>runCacheCleanup("temp");
+$("clear-all-cache-button").onclick=()=>runCacheCleanup("all");
