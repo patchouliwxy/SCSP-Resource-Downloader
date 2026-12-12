@@ -23,7 +23,7 @@ import uuid
 import zipfile
 
 import scsp_download as core
-from audio_companions import with_audio_pairs
+from audio_companions import audio_lookup, with_audio_pairs
 from song_delivery import select_companions, index_mouths
 from scsp_task_transfer import fetch_task
 from scsp_anim_export import export_animations
@@ -75,7 +75,10 @@ class Catalog:
             if (characters.get('game_version'), characters.get('resource_version')) == (data['game_version'], data['resource_version']):
                 self.character_names = characters['characters']
                 formations = characters['formations']
-        self.songs = core.discover_songs(self.entries)
+        self.song_groups = {}
+        self.songs = core.discover_songs(self.entries, self.song_groups)
+        self.audio_names = audio_lookup(self.entries)
+        self.hair_entries = [e for e in self.entries if e['name'].rsplit('/', 1)[-1].lower().startswith('m_hair_')]
         self.song_codes = {song['code'] for song in self.songs}
         mouths = index_mouths(self.entries)
         for song in self.songs:
@@ -114,12 +117,22 @@ class Catalog:
                 for song in self.songs:
                     song.update(names['songs'].get(song['code'], {}))
         scene_labels = scene_names(self.entries, self.classifications, official_songs)
-        self.rows = [(dict(row, **scene_labels.get(row['id'], {})), text+' '+
-            ' '.join([scene_labels.get(row['id'], {}).get('display_name',''),
-                      *scene_labels.get(row['id'], {}).get('related_song_titles',[]),
-                      *scene_labels.get(row['id'], {}).get('scene_aliases',[])]).casefold())
-            for row,text in self.rows]
-        self.row_by_id = {r["id"]:r for r,_ in self.rows}
+        self.row_by_id = {}
+        self.category_counts = Counter()
+        self.scope_counts = Counter()
+        for index, (row, text) in enumerate(self.rows):
+            label = scene_labels.get(row['id'])
+            if label:
+                row.update(label)
+                extra = [label.get('display_name',''), *label.get('related_song_titles',[]),
+                         *label.get('scene_aliases',[])]
+                self.rows[index] = row, text + ' ' + ' '.join(extra).casefold()
+            self.row_by_id[row['id']] = row
+            self.category_counts[row['category']] += 1
+            self.scope_counts[row['scope']] += 1
+        self.types = sorted({e['type'] for e in self.entries})
+        self.characters = sorted({r['character'] for r, _ in self.rows if r['character']})
+        self.size_rows = sorted(self.rows, key=lambda pair: (-pair[0]['size'], pair[0]['name']))
         self.audio_indexer = None
         self.wardrobe = Wardrobe(self, ROOT / 'wardrobe-data.json')
         self.diff_added = set()
@@ -157,15 +170,15 @@ class Catalog:
                 pass
 
     def metadata(self):
-        counts = Counter(r["category"] for r, _ in self.rows)
+        counts = self.category_counts
         return {**{k: v for k, v in self.data.items() if k not in ("entries", "unmapped_hashes")},
                 "entry_count": len(self.entries), "categories": [dict(id=k, label=v, scope=CATEGORY_INFO[k][1], count=counts[k]) for k, v in CATEGORIES.items()],
-                "types": sorted({e["type"] for e in self.entries}),
-                "characters": sorted({r["character"] for r, _ in self.rows if r["character"]}),
+                "types": self.types,
+                "characters": self.characters,
                 "character_names": self.character_names,
                 "song_count": len(self.songs), "classification_version": 3,
                 "audio_role_index": self.audio_indexer.status() if self.audio_indexer else None,
-                "scope_counts": dict(Counter(r["scope"] for r, _ in self.rows)),
+                "scope_counts": dict(self.scope_counts),
                 "latest_diff": dict(self.diff_summary)}
 
     def search(self, query="", category="", kind="", character="", page=1, sort="name", scope="", diff=""):
@@ -184,16 +197,24 @@ class Catalog:
         elif diff == "all":
             diff_ids = self.diff_added | self.diff_updated
         terms = query.casefold().split()
-        found = [r for r, text in self.rows if (diff_ids is None or r["id"] in diff_ids)
-                 and (not category or r["category"] == category)
-                 and (not scope or r["scope"] == scope) and (not kind or r["type"] == kind) and (not character or r["character"] == character or character in r.get("audio_character_ids", []))
-                 and all(term in text + " " + r.get("audio_character_search", "") for term in terms)]
-        if sort == "size":
-            found.sort(key=lambda r: (-r["size"], r["name"]))
-        page_items = found[(page-1)*30:page*30]
+        candidates = self.size_rows if sort == 'size' else self.rows
+        if diff_ids is not None or category or scope or kind or character:
+            candidates = [(r, text) for r, text in candidates
+                          if (diff_ids is None or r["id"] in diff_ids)
+                          and (not category or r["category"] == category)
+                          and (not scope or r["scope"] == scope)
+                          and (not kind or r["type"] == kind)
+                          and (not character or r["character"] == character
+                               or character in r.get("audio_character_ids", ()))]
+        # Cue roles arrive asynchronously. Keep references to the live rows and
+        # only consult the extra text when the static search text did not match.
+        for term in sorted(terms, key=len, reverse=True):
+            candidates = [(r, text) for r, text in candidates
+                          if term in text or ('audio_character_search' in r and term in r['audio_character_search'])]
+        page_items = [r for r, _ in candidates[(page-1)*30:page*30]]
         if diff_ids is not None:
             page_items = [{**r, "diff_status": "added" if r["id"] in self.diff_added else "updated"} for r in page_items]
-        return {"total": len(found), "page": page, "page_size": 30, "items": page_items, "audio_role_index": self.audio_indexer.status() if self.audio_indexer else None}
+        return {"total": len(candidates), "page": page, "page_size": 30, "items": page_items, "audio_role_index": self.audio_indexer.status() if self.audio_indexer else None}
 
     def plan(self, selection):
         ids = selection.get("ids", [])
@@ -208,7 +229,7 @@ class Catalog:
         selected = {i: self.by_id[i] for i in ids}
         song = None
         if code:
-            entries, song = core.select_song(self.entries, code, slots)
+            entries, song = core.select_song(self.song_groups.get(code.lower(), ()), code, slots)
             entries, song = select_companions(entries, song, selection.get("song_options"))
             selected.update({e["id"]: e for e in entries})
         include_raw = selection.get("include_raw",True)
@@ -220,8 +241,8 @@ class Catalog:
         # verified table in null_mesh_geometry (no audit module required). Normal model
         # prefabs are untouched. Extra entries are de-duplicated by entry id.
         from null_mesh_geometry import load_null_mesh_prefabs, attach_null_mesh_geometry
-        null_prefabs = load_null_mesh_prefabs(entries=self.entries)
-        carriers = accessory_carriers(self.entries, selected.values())
+        null_prefabs = load_null_mesh_prefabs(entries=selected.values())
+        carriers = accessory_carriers(self.hair_entries, selected.values())
         roots = {**selected, **{e['id']: e for e in carriers.values()}}
         geometry_records = []
         if null_prefabs:
@@ -230,7 +251,7 @@ class Catalog:
                 null_prefabs, by_id=self.by_id)
             for e in extra_entries:
                 roots[e["id"]] = e
-        planned, missing = core.resolve_dependencies(self.entries, with_audio_pairs(self.entries, list(roots.values())), self.dependency_index)
+        planned, missing = core.resolve_dependencies(self.entries, with_audio_pairs(self.entries, list(roots.values()), self.audio_names), self.dependency_index)
         if song:
             missing = sorted(set(missing + song["missing_companions"]))
         unique = {e["file"]: e for e in planned}
@@ -268,7 +289,7 @@ def plan_summary(plan):
             "items": [dict(id=e["id"], name=e["name"], size=e["size"], type=e["type"]) for e in plan["entries"][:100]]}
 
 
-from scsp_job_state import JobRecovery
+from scsp_job_state import JobRecovery, JOURNAL, SNAPSHOT_INTERVAL
 
 
 class Downloads(JobRecovery):
@@ -277,6 +298,7 @@ class Downloads(JobRecovery):
         self.output.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(max_workers=1)
+        self.jobs_revision = uuid.uuid4().hex
         self.jobs = {}
         for path in self.output.glob("*/job.json"):
             try:
@@ -295,7 +317,14 @@ class Downloads(JobRecovery):
     def update(self, job, **values):
         with self.lock:
             job.update(values)
+            self.jobs_revision = uuid.uuid4().hex
             core.write_json(self.output / job["id"] / "job.json", job)
+
+    def changes(self, since, summary=False):
+        with self.lock:
+            changed = since != self.jobs_revision
+            return dict(revision=self.jobs_revision, count=len(self.jobs),
+                        jobs=self.listing() if changed and not summary else None)
 
     def listing(self):
         with self.lock:
@@ -350,6 +379,7 @@ class Downloads(JobRecovery):
             else:
                 self.update(job, hidden=True)
             del self.jobs[identity]
+            self.jobs_revision = uuid.uuid4().hex
             return dict(id=identity, delete_files=delete_files, freed_bytes=freed)
 
     def clear(self, identities, delete_files):
@@ -411,6 +441,9 @@ class Downloads(JobRecovery):
                     return
                 self.update(job, status="running", phase="validating", current="正在校验已有文件")
             core.write_json(output / "manifest.json", plan)
+            journal = output / JOURNAL
+            # On resume the replayed records are now in the atomic snapshot.
+            journal.unlink(missing_ok=True)
             valid=self.valid_inputs(output,plan)
             with self.lock:
                 if job["status"] == "canceling":
@@ -427,6 +460,11 @@ class Downloads(JobRecovery):
                 with self.lock:
                     return job["status"] == "canceling"
 
+            def snapshot():
+                plan["outputs"] = [valid[key] for key in entries if key in valid]
+                core.write_json(output / "manifest.json", plan)
+                journal.unlink(missing_ok=True)
+
             def accept(entry, data):
                 decoded = core.decode_asset(entry, data)
                 relative = (f"bundles/{entry['file']}.unity3d" if entry["resource_type"] in (0, 1) else f"raw/{entry['id']}")
@@ -437,12 +475,22 @@ class Downloads(JobRecovery):
                 temp.write_bytes(decoded)
                 temp.replace(path)
                 valid[entry["file"]] = dict(file=entry["file"], output=relative, sha256=hashlib.sha256(decoded).hexdigest())
-                plan["outputs"] = [valid[key] for key in entries if key in valid]
-                core.write_json(output / "manifest.json", plan)
-                self.update(job, completed_files=len(plan["outputs"]), completed_bytes=job["completed_bytes"] + entry["size"])
+                record = json.dumps(valid[entry["file"]], ensure_ascii=False, separators=(',', ':'))
+                with journal.open('ab') as stream:
+                    stream.write(record.encode('utf-8') + b'\n')
+                if len(valid) % SNAPSHOT_INTERVAL == 0 and len(valid) < len(entries):
+                    snapshot()
+                # fetch_task reports progress at most four times a second and
+                # flushes on exit. Avoid rewriting job.json for every small item.
+                with self.lock:
+                    job.update(completed_files=len(valid), completed_bytes=job["completed_bytes"] + entry["size"])
+
             pending = [entry for key, entry in entries.items() if key not in valid]
             if pending:
-                fetch_task(pending, self.cache, canceled, lambda **fields: self.update(job, **fields), accept)
+                try:
+                    fetch_task(pending, self.cache, canceled, lambda **fields: self.update(job, **fields), accept)
+                finally:
+                    snapshot()
             with self.lock:
                 if job["status"] == "canceling":
                     self.update(job, status="canceled", current="")
@@ -634,7 +682,6 @@ def make_handler(catalog, downloads, index_path=None, previews=None, listens=Non
                 if parsed.path == '/api/wardrobe':
                     return self.json_response(catalog.wardrobe.search(params.get('character','12'), params.get('group','dress'), params.get('category',''), params.get('q','')[:300], int(params.get('page',1))))
                 if parsed.path == '/api/wardrobe/icon':
-                    thumbnails.catalog = catalog
                     entry = catalog.by_id.get(params.get('id',''),{})
                     policy = 'private, max-age=31536000, immutable' if params.get('v')==entry.get('file') else 'no-store'
                     return self.file_response(thumbnails.get(params.get('id','')), 'image/png', cache_control=policy)
@@ -651,6 +698,8 @@ def make_handler(catalog, downloads, index_path=None, previews=None, listens=Non
                         return self.json_response({"error": "资源不存在"}, 404)
                     return self.json_response({**catalog.row_by_id[entry['id']],
                         **{k: entry[k] for k in ("id", "name", "type", "size", "contents", "dependencies")}})
+                if parsed.path == "/api/jobs/changes":
+                    return self.json_response(downloads.changes(params.get('since'), params.get('summary') == '1'))
                 if parsed.path == "/api/jobs":
                     return self.json_response(downloads.listing())
                 audition = re.fullmatch(r'/api/listens/([a-f0-9]{24})(/track/(\d+))?', parsed.path)
@@ -804,6 +853,8 @@ def make_handler(catalog, downloads, index_path=None, previews=None, listens=Non
                         include_thumbnails=bool(body.get('include_thumbnails', False)),
                         thumbnails_dir=base_root / 'wardrobe-thumbnails',
                     )
+                    if body.get('include_thumbnails'):
+                        thumbnails.reset_budget()
                     return self.json_response(result)
                 if self.path == '/api/update':
                     gv, rv = scsp_update.parse_version_inputs(

@@ -121,10 +121,11 @@ def retarget(anim,folder):
 
 class MotionPreviews(Previews):
     def start(self,identity):
-        entry=self.catalog.by_id.get(identity)
+        catalog=self.catalog
+        entry=catalog.by_id.get(identity)
         if not entry or not supports_motion(entry):raise core.DownloadError('请选择身体动作anim或body.asset；镜头、表情、场景动画不套用人形')
         if not WORKER.is_file() or not MODEL.is_file():raise core.DownloadError('缺少内置Humanoid预览工具，请使用完整发行目录')
-        planned,missing=core.resolve_dependencies(self.catalog.entries,[entry])
+        planned,missing=core.resolve_dependencies(catalog.entries,[entry],getattr(catalog,'dependency_index',None))
         if sum(e['size'] for e in planned)>64*1048576:raise core.DownloadError('动作预览依赖超过64MiB，请改用独立下载')
         with self.lock:
             if sum(j['status'] in ('queued','running') for j in self.jobs.values())>=3:raise core.DownloadError('动作预览队列已满，请稍后再试')

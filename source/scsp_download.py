@@ -376,13 +376,22 @@ def select(entries, names, matches):
     return list(selected.values())
 
 
-def discover_songs(entries):
+def discover_songs(entries, groups=None):
     """Discover named body families; exclude cutscene and lesson variants."""
     families = defaultdict(lambda: {"numbered": set(), "shared": False, "formats": set()})
     expressions = defaultdict(set)
-    names = {PurePosixPath(e["name"]).name.lower() for e in entries}
+    names = set()
+    companions = defaultdict(list)
     for entry in entries:
-        name = PurePosixPath(entry["name"]).name.lower()
+        name = entry["name"].rsplit("/", 1)[-1].lower()
+        names.add(name)
+        if groups is not None:
+            # Keep duplicates for the ambiguity checks in select_song.
+            if name[:3].isdigit() and name[3:4] == "_":
+                code = name.split("_", 2)
+                groups.setdefault(code[0] + "_" + code[1].split(".", 1)[0], []).append(entry)
+            if name.endswith((".playable", ".asset")):
+                companions[name.split("_", 1)[0].split(".", 1)[0]].append(entry)
         match = re.fullmatch(r"(\d{3}_[a-z0-9]+)(?:_(\d{2}))?(\.anim|_body\.asset)", name)
         if match:
             family = families[match[1]]
@@ -410,6 +419,14 @@ def discover_songs(entries):
         else:
             continue
         result.append({"code": code, "slots": slots, "mode": mode, "formats": sorted(family["formats"])})
+    if groups is not None:
+        for song in result:
+            code = song["code"]
+            stem = code.split("_", 1)[1]
+            # Numeric song stems can also look like the start of a song code.
+            group = groups.setdefault(code, [])
+            known = {e["id"] for e in group}
+            group.extend(e for e in companions.get(stem, ()) if e["id"] not in known)
     return result
 
 

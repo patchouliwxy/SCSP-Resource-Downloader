@@ -197,10 +197,11 @@ class Previews:
         self.jobs = {}
 
     def start(self, identity):
-        entry = self.catalog.by_id.get(identity)
+        catalog = self.catalog
+        entry = catalog.by_id.get(identity)
         if not entry or not Path(entry['name']).name.lower().startswith(('m_head_', 'm_hair_', 'm_dress_', 'm_acce_')) or entry['type'] != 'prefab':
             raise core.DownloadError('该资源暂不支持模型部件预览')
-        planned, missing = core.resolve_dependencies(self.catalog.entries, [entry], getattr(self.catalog, 'dependency_index', None))
+        planned, missing = core.resolve_dependencies(catalog.entries, [entry], getattr(catalog, 'dependency_index', None))
         if sum(e['size'] for e in planned) > 64 * 1048576:
             raise core.DownloadError('预览依赖超过64MiB，请先按需下载并检查资源')
         key = uuid.uuid4().hex[:24]

@@ -141,9 +141,13 @@ def attach_null_mesh_geometry(entries, selected_entries, null_prefabs, by_id=Non
     ``selected_entries`` is the list of currently selected catalogue entries.
     Only prefabs whose id is a key in ``null_prefabs`` trigger association.
     """
+    affected = [e for e in selected_entries if e['id'] in null_prefabs and e.get('type') == 'prefab']
+    if not affected:
+        return [], []
     if by_id is None:
         by_id = {e["id"]: e for e in entries}
-    if by_name is None:
+    if by_name is None and any(PurePosixPath(e['name']).name.lower() not in _GEOMETRY_BY_PREFAB
+                               for e in affected):
         by_name = {}
         for e in entries:
             by_name.setdefault(PurePosixPath(e["name"]).name.lower(), []).append(e)

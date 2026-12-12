@@ -1,11 +1,13 @@
 """Version-bound wardrobe browsing and on-demand official icon extraction."""
+from collections import OrderedDict, defaultdict
 import json
 from pathlib import Path
-import threading
-from collections import Counter, defaultdict
 import re
+import tempfile
+import threading
 
 import scsp_download as core
+from scsp_cache import THUMBNAIL_BUDGET_BYTES
 from wardrobe_headwear import attach_headwear
 from appearance_resources import attach_makeup_models
 
@@ -101,29 +103,75 @@ class Thumbnails:
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.limit = threading.Semaphore(4)
-        self.locks = {}
-        self.lookup_catalog = catalog
-        self.lookup = getattr(catalog, 'dependency_index', None) or core.dependency_lookup(catalog.entries)
+        self.locks = [threading.Lock() for _ in range(64)]
+        self.reset_budget()
+        self.fallback_lookup = None
+        if not hasattr(catalog, 'dependency_index'):
+            self.fallback_lookup = core.dependency_lookup(catalog.entries)
+
+    @property
+    def lookup(self):
+        return getattr(self.catalog, 'dependency_index', self.fallback_lookup)
+
+    def reset_budget(self):
+        with self.lock:
+            self.sizes = None
+            self.total_bytes = 0
+
+    def _load_budget(self):
+        files = []
+        for path in self.root.glob('*.png'):
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                continue
+            files.append((stat.st_mtime_ns, path, stat.st_size))
+        self.sizes = OrderedDict((p, size) for _, p, size in sorted(files))
+        self.total_bytes = sum(self.sizes.values())
+
+    def _publish(self, path, image):
+        # Decode outside the budget lock, publish only complete PNGs.
+        with tempfile.NamedTemporaryFile(dir=self.root, suffix='.part', delete=False) as stream:
+            temp = Path(stream.name)
+        try:
+            image.save(temp, 'PNG')
+            size = temp.stat().st_size
+            with self.lock:
+                if self.sizes is None:
+                    self._load_budget()
+                temp.replace(path)
+                self.total_bytes += size - self.sizes.pop(path, 0)
+                self.sizes[path] = size
+                while self.total_bytes > THUMBNAIL_BUDGET_BYTES and len(self.sizes) > 1:
+                    old = next(iter(self.sizes))
+                    try:
+                        old.unlink(missing_ok=True)
+                    except PermissionError:
+                        # Windows may still be serving it. Retry on the next insert.
+                        break
+                    self.total_bytes -= self.sizes.pop(old)
+        finally:
+            temp.unlink(missing_ok=True)
 
     def get(self, identity):
-        entry = self.catalog.by_id.get(identity)
+        catalog = self.catalog
+        entry = catalog.by_id.get(identity)
         name = entry['name'].rsplit('/',1)[-1] if entry else ''
         if not name.startswith(('product_icon_24_', 'product_icon_25_', 'product_icon_26_')) or entry['type']!='png':
             raise ValueError('不是换装缩略图资源')
         path = core.safe_output(self.root, entry['file']+'.png')
-        if path.is_file():
-            return path
         with self.lock:
-            if self.lookup_catalog is not self.catalog:
-                self.lookup = self.catalog.dependency_index
-                self.lookup_catalog = self.catalog
-            lookup = self.lookup
-            mutex = self.locks.setdefault(entry['file'],threading.Lock())
+            if path.is_file():
+                if self.sizes is not None and path in self.sizes:
+                    self.sizes.move_to_end(path)
+                return path
+            lookup = getattr(catalog, 'dependency_index', self.fallback_lookup)
+            mutex = self.locks[hash(entry['file']) % len(self.locks)]
         with mutex, self.limit:
             if path.is_file():
                 return path
             import UnityPy
-            entries, missing = core.resolve_dependencies(self.catalog.entries,[entry], lookup)
+            entries, missing = core.resolve_dependencies(catalog.entries,[entry], lookup)
             if sum(e['size'] for e in entries)>8*1048576 or missing:
                 raise ValueError('缩略图依赖缺项或超过8MiB')
             env=UnityPy.load(*[core.decode_asset(e,core.get_file(e,self.cache)) for e in entries])
@@ -133,13 +181,8 @@ class Thumbnails:
                 data=obj.read()
                 if data.m_Name.casefold() not in (name.casefold(),Path(name).stem.casefold()):
                     continue
-                img=data.image;img.thumbnail((320,320));img.save(path,'PNG')
-                # Bound generated thumbnail storage. Original verified cache remains reusable.
-                files=sorted(self.root.glob('*.png'),key=lambda p:p.stat().st_mtime)
-                total=sum(p.stat().st_size for p in files)
-                for old in files:
-                    if total<=64*1048576:break
-                    if old!=path:
-                        total-=old.stat().st_size;old.unlink(missing_ok=True)
+                img = data.image
+                img.thumbnail((320,320))
+                self._publish(path, img)
                 return path
             raise ValueError('包中未找到对应换装图片')

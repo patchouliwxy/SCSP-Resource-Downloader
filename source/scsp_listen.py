@@ -12,10 +12,12 @@ from scsp_audio_export import export_audio
 
 class Listens(Previews):
     def start(self, identity):
-        entry = self.catalog.by_id.get(identity)
+        catalog = self.catalog
+        entry = catalog.by_id.get(identity)
         if not entry or entry['type'] not in ('acb', 'awb'):
             raise core.DownloadError('请选择 ACB/AWB 音频包')
-        entries, missing = core.resolve_dependencies(self.catalog.entries, with_audio_pairs(self.catalog.entries, [entry]))
+        paired = with_audio_pairs(catalog.entries, [entry], getattr(catalog, 'audio_names', None))
+        entries, missing = core.resolve_dependencies(catalog.entries, paired, getattr(catalog, 'dependency_index', None))
         if sum(e['size'] for e in entries) > 256 * 1048576:
             raise core.DownloadError('试听音频包及配套文件超过256MiB')
         with self.lock:

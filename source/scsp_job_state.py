@@ -26,6 +26,32 @@ def sha(path):
     return h.hexdigest()
 
 
+JOURNAL = 'download-progress.jsonl'
+SNAPSHOT_INTERVAL = 128
+
+
+def replay_progress(output, plan):
+    """Merge completed transfers only. valid_inputs still checks each file hash."""
+    journal = output / JOURNAL
+    if not journal.is_file():
+        return
+    outputs = {item['file']: item for item in plan.get('outputs', [])}
+    with journal.open('rb') as stream:
+        for line in stream:
+            # An interrupted write can leave one partial record, even mid-UTF8.
+            if not line.endswith(b'\n'):
+                break
+            try:
+                item = json.loads(line)
+                if not all(isinstance(item[k], str) for k in ('file', 'output', 'sha256')):
+                    continue
+                outputs[item['file']] = item
+            except (ValueError, KeyError, TypeError):
+                continue
+    plan['outputs'] = [outputs[key] for key in dict.fromkeys(e['file'] for e in plan['entries'])
+                       if key in outputs]
+
+
 class JobRecovery:
     def valid_inputs(self, output, plan):
         unique={e['file']:e for e in plan['entries']}
@@ -49,6 +75,7 @@ class JobRecovery:
             if not (output/'manifest.json').is_file():
                 raise core.DownloadError('旧任务缺少原始清单，请从资源库重新提交')
             plan=json.loads((output/'manifest.json').read_text('utf-8'))
+            replay_progress(output, plan)
             if plan['selected_ids']!=job['selected_ids']:raise core.DownloadError('任务选择与原始清单不一致')
             if mode=='export' and len(self.valid_inputs(output,plan))!=len({e['file'] for e in plan['entries']}):
                 raise core.DownloadError('原始输入缺失或校验失败；未完成任务可用“继续任务”，已清理原始输入的完成任务需从资源库重新提交')

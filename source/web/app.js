@@ -62,7 +62,35 @@ function renderJobs(){
  document.querySelectorAll("[data-remove-job]").forEach(b=>b.onclick=()=>openJobCleanup([b.dataset.removeJob]));
  document.querySelectorAll("[data-cancel]").forEach(b=>b.onclick=async()=>{try{await api(`/api/jobs/${b.dataset.cancel}/cancel`,{});await pollJobs();}catch(e){toast(e.message);}});
 }
-async function pollJobs(){try{state.jobs=await api("/api/jobs");$("job-nav-count").textContent=state.jobs.length;if(state.view==="jobs")renderJobs();}catch{}}
+let jobsRevision="", jobsTimer, pollingJobs=false, refreshJobsAgain=false;
+async function pollJobs(force=true){
+ clearTimeout(jobsTimer);
+ if(document.hidden)return;
+ if(pollingJobs){refreshJobsAgain=true;return;}
+ pollingJobs=true;
+ let delay=5000;
+ try{
+  const details=state.view==="jobs";
+  const query=details?"since="+(force?"":jobsRevision):"summary=1";
+  const change=await api("/api/jobs/changes?"+query);
+  $("job-nav-count").textContent=change.count;
+  if(change.jobs){
+   jobsRevision=change.revision;
+   state.jobs=change.jobs;
+   if(state.view==="jobs")renderJobs();
+  }
+  delay=!details?30000:state.jobs.some(j=>!finishedStatuses.includes(j.status))?2500:12000;
+ }catch{}finally{
+  pollingJobs=false;
+  const again=refreshJobsAgain;
+  refreshJobsAgain=false;
+  if(!document.hidden)jobsTimer=setTimeout(()=>pollJobs(again),again?0:delay);
+ }
+}
+document.addEventListener("visibilitychange",()=>{
+ if(document.hidden)clearTimeout(jobsTimer);
+ else pollJobs();
+});
 async function loadUpdatesBanner(){
  try{
   const d=await api("/api/latest-diff");
@@ -144,7 +172,7 @@ async function loadCatalogData(){
  if(state.view==="updates")await loadUpdatesBanner();
  if(state.view==="songs")await loadSongs();else if(libraryViews.includes(state.view))await loadResources();
 }
-async function init(){renderBasket();try{await loadCatalogData();await pollJobs();const initialView=location.hash.slice(1);if(["songs","jobs","motions","scenes","audios"].includes(initialView)||(initialView==="updates"&&state.meta?.latest_diff?.available))setView(initialView);if(initialView==="settings")openSettings();setInterval(pollJobs,2500);setInterval(pollAudioRoles,5000);}catch(e){$("results").innerHTML=`<div class="empty-state">无法加载资源索引<br>${esc(e.message)}</div>`;toast(e.message);}}
+async function init(){renderBasket();try{await loadCatalogData();await pollJobs();const initialView=location.hash.slice(1);if(["songs","jobs","motions","scenes","audios"].includes(initialView)||(initialView==="updates"&&state.meta?.latest_diff?.available))setView(initialView);if(initialView==="settings")openSettings();setInterval(pollAudioRoles,5000);}catch(e){$("results").innerHTML=`<div class="empty-state">无法加载资源索引<br>${esc(e.message)}</div>`;toast(e.message);}}
 init();
 
 function cleanupMode(){
@@ -256,7 +284,7 @@ window.addEventListener("pagehide",()=>{if(currentMotionKey)releaseTemporary("mo
 
 let lastAudioIndexCount=-1;
 async function pollAudioRoles(){
- if(state.view!=="audios")return;
+ if(document.hidden||state.view!=="audios")return;
  try{const s=await api("/api/audio-index");
   $("audio-role-status").textContent=`剧情 Cue 角色索引 ${format(s.indexed)} / ${format(s.total)} 个包${s.failed?" · 失败 "+s.failed:""}${s.running?" · 正在读取元数据":s.complete?" · 已完成":" · 未完成"}；筛选仅覆盖已索引包`;
   const b=$("audio-role-toggle");b.textContent=s.running?"暂停索引":s.complete?"检查新增资源":"继续 / 重试索引";b.dataset.running=String(s.running);
