@@ -24,7 +24,7 @@ import zipfile
 
 import scsp_download as core
 from audio_companions import with_audio_pairs
-from song_delivery import select_companions, mouth_candidates
+from song_delivery import select_companions, index_mouths
 from scsp_task_transfer import fetch_task
 from scsp_anim_export import export_animations
 from scsp_scene_export import export_scenes, has_scene
@@ -77,7 +77,10 @@ class Catalog:
                 formations = characters['formations']
         self.songs = core.discover_songs(self.entries)
         self.song_codes = {song['code'] for song in self.songs}
-        for song in self.songs: song['mouth_candidates'] = mouth_candidates(self.entries,song['code'])
+        mouths = index_mouths(self.entries)
+        for song in self.songs:
+            song['mouth_candidates'] = mouths.get(song['code'].split('_', 1)[1], [])
+        self.dependency_index = core.dependency_lookup(self.entries)
         self.classifications = {e['id']: classify_resource(e, self.song_codes) for e in self.entries}
         self.rows = []
         for e in sorted(self.entries, key=lambda e: e["name"].lower()):
@@ -227,11 +230,13 @@ class Catalog:
                 null_prefabs, by_id=self.by_id)
             for e in extra_entries:
                 roots[e["id"]] = e
-        planned, missing = core.resolve_dependencies(self.entries, with_audio_pairs(self.entries, list(roots.values())))
+        planned, missing = core.resolve_dependencies(self.entries, with_audio_pairs(self.entries, list(roots.values())), self.dependency_index)
         if song:
             missing = sorted(set(missing + song["missing_companions"]))
         unique = {e["file"]: e for e in planned}
-        result = dict(game_version=self.data["game_version"], resource_version=self.data["resource_version"],
+        result = dict(schema=1, title="scsp", source_kind=self.data.get("source_kind", "unknown"),
+                      official_live_latest_verified=bool(self.data.get("official_live_latest_verified", False)),
+                      game_version=self.data["game_version"], resource_version=self.data["resource_version"],
                       selected_ids=list(selected), total_bytes=sum(e["size"] for e in unique.values()),
                       unique_files=len(unique), dependency_complete=not missing,
                       unresolved_dependencies=missing, entries=planned)
@@ -245,6 +250,7 @@ class Catalog:
         result['scene_fbx_only'] = result['scene_export_requested'] and scene_format=='fbx' and all(e['type']=='unity' for e in selected.values())
         result['model_only'] = all(is_model(e) or e['type']=='png' for e in selected.values())
         result["include_raw"] = include_raw
+        result["archive_raw"] = selection.get("include_raw", False)
         result["cleanup_work"] = not include_raw
         result["convert_generic_humanoid"] = selection.get("convert_generic_humanoid",False)
         if type(result["convert_generic_humanoid"]) is not bool: raise core.DownloadError("转换人形选项应为布尔值")
@@ -280,6 +286,8 @@ class Downloads(JobRecovery):
                 if re.fullmatch(r"[a-f0-9]{12}", job["id"]):
                     if job["status"] in ("queued", "running", "canceling", "exporting", "packaging"):
                         job.update(status="interrupted", error="上次服务退出，任务未完成；可点击继续任务，已校验文件会复用。")
+                    if job['status'] == 'completed' and 'can_reexport' not in job:
+                        job['can_reexport'] = any((path.parent / name).is_dir() for name in ('raw', 'bundles'))
                     self.jobs[job["id"]] = job
             except (OSError, ValueError, KeyError):
                 continue
@@ -375,8 +383,11 @@ class Downloads(JobRecovery):
                        dependency_complete=plan["dependency_complete"], missing_count=len(plan["unresolved_dependencies"]),
                        selected_ids=plan["selected_ids"], animation_count=0, output_path="",
                        scene_export_format=plan['scene_export_format'],phase='queued',attempt=1)
+            folder = self.output / job["id"]
+            # A queued job must be resumable before it reaches the single worker.
+            core.write_json(folder / "manifest.json", {**plan, "outputs": [], "download_complete": False})
+            self.update(job, output_path=str(folder), model_only=plan['model_only'] and not plan['archive_raw'])
             self.jobs[job["id"]] = job
-            self.update(job, output_path=str(self.output / job["id"]))
             self.pool.submit(self.run, job, plan)
             return dict(job)
 
@@ -393,16 +404,22 @@ class Downloads(JobRecovery):
         output = self.output / job["id"]
         plan = {**plan, "outputs": list(plan.get("outputs",[])), "download_complete": False}
         plan.pop("download_error",None)
-        core.write_json(output / "manifest.json", plan)
         try:
-            if job["status"] == "canceling":
-                self.update(job, status="canceled")
-                return
+            with self.lock:
+                if job["status"] == "canceling":
+                    self.update(job, status="canceled")
+                    return
+                self.update(job, status="running", phase="validating", current="正在校验已有文件")
+            core.write_json(output / "manifest.json", plan)
             valid=self.valid_inputs(output,plan)
+            with self.lock:
+                if job["status"] == "canceling":
+                    self.update(job, status="canceled", current="")
+                    return
             if job.get('retry_mode')=='export' and len(valid)!=len({e['file'] for e in plan['entries']}):
                 raise core.DownloadError('原始输入在排队期间发生变化，请使用继续任务')
             plan['outputs']=list(valid.values())
-            self.update(job,status='running',phase='downloading',phase_label='下载资源',
+            self.update(job,phase='downloading',phase_label='下载资源',
                 completed_files=len(valid),completed_bytes=sum(e['size'] for e in {e['file']:e for e in plan['entries']}.values() if e['file'] in valid),
                 cached_files=0,cached_bytes=0,reused_files=len(valid),network_bytes=0,downloaded_files=0,retry_count=0,reused_stages=0,speed_bps=0)
             entries = {e["file"]: e for e in plan["entries"]}
@@ -430,7 +447,7 @@ class Downloads(JobRecovery):
                 if job["status"] == "canceling":
                     self.update(job, status="canceled", current="")
                     return
-            self.update(job,status="exporting",phase="exporting",current="正在检查并导出所选资源")
+                self.update(job,status="exporting",phase="exporting",current="正在检查并导出所选资源")
             scene_exporter = export_scene_fbx if plan.get('scene_export_format')=='fbx' else export_scenes
             scene_report=self.stage(job,plan,'scene','导出场景',lambda:scene_exporter(output,progress=lambda text:self.update(job,current=text)),0)
             plan["scene_export"] = scene_report
@@ -441,7 +458,7 @@ class Downloads(JobRecovery):
             self.update(job,animation_count=len(animation_report['clips']),animation_files=[c['file'] for c in animation_report['clips']])
             def models():
                 report=export_models(output,progress=lambda text:self.update(job,current=text))
-                if model_only:
+                if any(e["type"] == "png" and e["id"] in plan["selected_ids"] for e in plan["entries"]):
                     texture_files=export_textures(output);report['files'].extend(texture_files)
                     if texture_files:core.write_json(output/'models/export-report.json',report)
                 return report
@@ -461,7 +478,7 @@ class Downloads(JobRecovery):
             plan["download_complete"] = True
             core.write_json(output / "manifest.json", plan)
             self.package(job,plan,scene_report,animation_report,model_report,audio_report,mouth_report)
-            if model_only or not plan.get('include_raw',True):
+            if (model_only and not plan.get('archive_raw')) or not plan.get('include_raw',True):
                 # Only after successful delivery: preserve shared cache and failure evidence.
                 folder, *_ = self.task_paths(job['id'])
                 self.storage_bytes(job['id'])  # Reject links/reparse points before recursive cleanup.
@@ -472,10 +489,18 @@ class Downloads(JobRecovery):
                 plan['temporary_inputs_removed'] = True
                 core.write_json(output / 'manifest.json', plan)
                 self.update(job, model_only=model_only)
-            self.update(job,status="completed",phase="completed",phase_label="已完成",current="",phase_completed=1,phase_total=1,stored_bytes=None)
+            self.update(job,can_reexport=not plan.get("temporary_inputs_removed", False),status="completed",phase="completed",phase_label="已完成",current="",phase_completed=1,phase_total=1,stored_bytes=None)
         except Exception as exc:
-            core.write_json(output / "manifest.json", {**plan, "download_error": str(exc), "download_complete": False})
-            self.update(job,status="failed",error=str(exc),current="",stored_bytes=None)
+            message = str(exc)
+            try:
+                core.write_json(output / "manifest.json", {**plan, "download_error": message, "download_complete": False})
+            except OSError as write_error:
+                message += f"；清单保存失败：{write_error}"
+            try:
+                self.update(job,status="failed",error=message,current="",stored_bytes=None)
+            except OSError:
+                # update() sets the in-memory state before attempting persistence.
+                pass
 
 
 def make_handler(catalog, downloads, index_path=None, previews=None, listens=None, motions=None, audio_index=None, images=None, root=None):

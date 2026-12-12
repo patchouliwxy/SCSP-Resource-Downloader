@@ -2,7 +2,8 @@
 import json
 from pathlib import Path
 import threading
-from collections import Counter
+from collections import Counter, defaultdict
+import re
 
 import scsp_download as core
 from wardrobe_headwear import attach_headwear
@@ -22,13 +23,60 @@ class Wardrobe:
         self.records = self.data.get('records', [])
         self.by_key = {(r['group'], r['id']): r for r in self.records}
 
+        self.dress_catalog = []
+        if self.data:
+            by_model = defaultdict(list)
+            for record in self.records:
+                if record['group'] == 'dress':
+                    for model in record['models']:
+                        by_model[model['id']].append(record)
+            for entry in getattr(catalog, 'entries', []):
+                if entry['type'] != 'prefab':
+                    continue
+                match = re.fullmatch(r'm_dress_(\d+)_.+\.prefab', Path(entry['name']).name, re.I)
+                if not match:
+                    continue
+                links = by_model.get(entry['id'], [])
+                owners = sorted({row['character'] for row in links})
+                scope = 'shared' if len(owners) > 1 else 'single' if owners else 'unlisted'
+                model = {k: entry[k] for k in ('id', 'name', 'size', 'type')}
+                model['category'] = 'dress'
+                self.dress_catalog.append((int(match[1]), scope, owners, model, links))
+
+    def common_dresses(self, character, category, query, page):
+        scopes = {'': ('shared','unlisted'), 'shared': ('shared',),
+                  'unlisted': ('unlisted',), 'all': ('shared','unlisted','single')}
+        if category not in scopes:
+            raise ValueError('无效服装范围')
+        rows = []
+        for resource, scope, owners, model, links in self.dress_catalog:
+            if scope not in scopes[category]:
+                continue
+            if query and query.casefold() not in ' '.join(
+                    [model['name'], *(str(r['id']) for r in links),
+                     *(self.catalog.character_names.get(k, k) for k in owners)]).casefold():
+                continue
+            ref = next((r for r in links if r['character'] == character), links[0] if links else {})
+            rows.append(dict(group='dress', id=ref.get('id', 'catalog-'+str(resource)),
+                             display_id=f'{resource:04d}', resource=resource, scope=scope,
+                             owners=owners, linked=character in owners, models=[model],
+                             icon=ref.get('icon',''), icon_hash=ref.get('icon_hash','')))
+        rows.sort(key=lambda r: (r['resource'],r['models'][0]['id']), reverse=True)
+        page = max(page, 1)
+        return dict(items=rows[(page-1)*24:page*24], total=len(rows), page=page, page_size=24)
+
     def metadata(self):
+        characters = dict(self.catalog.character_names)
+        for record in self.records:
+            characters.setdefault(record['character'], '角色 ' + record['character'])
         return dict(available=bool(self.data), version=self.data.get('game_version'), counts=self.data.get('counts', {}),
                     characters=[dict(id=k, name=v, count=sum(r['character']==k for r in self.records))
-                                for k,v in self.catalog.character_names.items() if any(r['character']==k for r in self.records)],
+                                for k,v in characters.items() if any(r['character']==k for r in self.records)],
                     accessory_categories=[dict(id=k, label=v) for k,v in CATEGORY_LABELS.items()])
 
     def search(self, character='12', group='dress', category='', query='', page=1):
+        if group == 'common':
+            return self.common_dresses(character, category, query, page)
         if group not in ('dress','hair','accessory','set'):
             raise ValueError('无效换装类别')
         rows = self.data.get('sets', []) if group == 'set' else [r for r in self.records if r['group']==group]
@@ -55,7 +103,7 @@ class Thumbnails:
         self.limit = threading.Semaphore(4)
         self.locks = {}
         self.lookup_catalog = catalog
-        self.lookup = core.dependency_lookup(catalog.entries)
+        self.lookup = getattr(catalog, 'dependency_index', None) or core.dependency_lookup(catalog.entries)
 
     def get(self, identity):
         entry = self.catalog.by_id.get(identity)
@@ -67,7 +115,7 @@ class Thumbnails:
             return path
         with self.lock:
             if self.lookup_catalog is not self.catalog:
-                self.lookup = core.dependency_lookup(self.catalog.entries)
+                self.lookup = self.catalog.dependency_index
                 self.lookup_catalog = self.catalog
             lookup = self.lookup
             mutex = self.locks.setdefault(entry['file'],threading.Lock())

@@ -133,6 +133,7 @@ class LightPackageTests(unittest.TestCase):
         for i in range(3):(folder/str(i)).unlink()
         self.manager.package(self.manager.jobs['aaaaaaaaaaaa'],plan,dict(files=[],scenes=[]),dict(clips=[]),dict(files=[],models=[]),dict(files=[]),dict(files=[]))
         with zipfile.ZipFile(self.manager.output/'aaaaaaaaaaaa.zip') as z:
+            self.assertEqual(json.loads(z.read('job.json'))['status'], 'completed')
             for name in ('data/110_mellow_camera.json','root-data/110_mellow_01_root.unity3d','timeline/mellow.unity3d'):
                 self.assertEqual(b'data',z.read(name))
 

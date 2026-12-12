@@ -59,7 +59,7 @@ def inspect_cache(cache_dir: Path, thumbnails_dir: Path | None = None):
     result = {
         'cache_path': str(cache_dir.resolve()),
         'exists': cache_dir.exists(),
-        'cached_files': len(regular),
+        'cached_files': sum(p.suffix != '.sha256' for p, _, _ in regular),
         'cached_bytes': cached_bytes,
         'temp_files': len(temporary),
         'temp_bytes': temp_bytes,
@@ -113,13 +113,20 @@ def clear_cache(
     elif mode == 'budget':
         budget_bytes = int(max_mb * 1048576)
         total = sum(size for _, size, _ in regular)
+        # Evict a payload and its local digest together.
+        files = {path: size for path, size, _ in regular}
         for path, size, _ in sorted(regular, key=lambda item: (item[2], item[0].name)):
             if total <= budget_bytes:
                 break
-            path.unlink(missing_ok=True)
-            total -= size
-            freed_bytes += size
-            removed_files += 1
+            if path.suffix == '.sha256' and path.with_suffix('') in files:
+                continue
+            for member in (path, path.with_name(path.name + '.sha256')):
+                if member in files:
+                    size = files.pop(member)
+                    member.unlink(missing_ok=True)
+                    total -= size
+                    freed_bytes += size
+                    removed_files += 1
 
     removed_thumbnails = 0
     freed_thumbnail_bytes = 0

@@ -46,6 +46,8 @@ class JobRecovery:
             if sum(j['status'] in ACTIVE for j in self.jobs.values())>=5:raise core.DownloadError('待处理任务已满')
             output,*_=self.task_paths(identity)
             self.storage_bytes(identity)  # Reject links before reading or archiving previous outputs.
+            if not (output/'manifest.json').is_file():
+                raise core.DownloadError('旧任务缺少原始清单，请从资源库重新提交')
             plan=json.loads((output/'manifest.json').read_text('utf-8'))
             if plan['selected_ids']!=job['selected_ids']:raise core.DownloadError('任务选择与原始清单不一致')
             if mode=='export' and len(self.valid_inputs(output,plan))!=len({e['file'] for e in plan['entries']}):
@@ -103,16 +105,18 @@ class JobRecovery:
         return report
 
     def package(self,job,plan,scene,animation,model,audio,mouth):
-        output=self.output/job['id'];model_only=plan.get('model_only',False)
+        output=self.output/job['id'];model_only=plan.get('model_only',False) and not plan.get('archive_raw')
         items=[]
         if not model_only:items.append(('manifest.json','manifest.json'))
-        if not model_only and not plan.get('scene_fbx_only'):
+        if not model_only and (not plan.get('scene_fbx_only') or plan.get('archive_raw')):
             if plan.get('include_raw',True):
                 items.extend((i['output'],i['output']) for i in plan['outputs'])
-            else:
+            if not plan.get('include_raw',True) or plan.get('song_selection'):
                 entries={e['file']:e for e in plan['entries']}
                 roles=plan.get('song_selection',{}).get('roles',{})
                 selected=set(plan['selected_ids'])
+                exported_models = {m.get('resource') for m in model['models']}
+                exported_textures = {f.get('source') for f in model['files']}
                 mouth_resources={f.get('resource') for f in mouth['files']}
                 for item in plan['outputs']:
                     entry=entries[item['file']]
@@ -122,13 +126,14 @@ class JobRecovery:
                     if entry['type']=='json':target='data/'+name
                     elif role=='root':target='root-data/'+Path(name).stem+'.unity3d'
                     elif role=='timeline':target='timeline/'+Path(name).stem+'.unity3d'
+                    elif plan.get('include_raw',True):continue
                     elif role=='mouth_samples' and name in mouth_resources:continue
                     elif entry['type']=='anim' and animation['clips']:continue
                     elif entry['name'].endswith('_body.asset') and animation['clips']:continue
                     elif entry['type'] in ('acb','awb') and audio['files']:continue
                     elif entry['type']=='unity' and scene['scenes']:continue
-                    elif entry['type']=='prefab' and model['models']:continue
-                    elif entry['type']=='png' and model['files']:continue
+                    elif entry['type']=='prefab' and entry['id'] in exported_models:continue
+                    elif entry['type']=='png' and entry['id'] in exported_textures:continue
                     else:target='resources/'+entry['id']
                     # Keep a usable local copy before decoded bundle cleanup.
                     delivered=core.safe_output(output,target)
@@ -145,7 +150,7 @@ class JobRecovery:
             items.extend((i['file'],i['file']) for i in report['files'])
             if report['files']:items.append((name+'/export-report.json',name+'/export-report.json'))
         items.extend((i['file'],i['file'].removeprefix('models/') if model_only else i['file']) for i in model['files'])
-        if model['models'] and not model_only:items.append(('models/export-report.json','models/export-report.json'))
+        if (model['models'] or model['files']) and not model_only:items.append(('models/export-report.json','models/export-report.json'))
         unique={}
         for local,name in items:
             p=core.safe_output(output,local)
@@ -158,6 +163,13 @@ class JobRecovery:
         last_update=time.monotonic()
         temporary=self.output/(job['id']+'.zip.part')
         with zipfile.ZipFile(temporary,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as archive:
+            if plan.get('song_selection'):
+                # Downstream motion tools also inspect job status in extracted song tasks.
+                summary = dict(id=job['id'], selected_ids=plan['selected_ids'],
+                               dependency_complete=plan.get('dependency_complete', job.get('dependency_complete')),
+                               missing_count=len(plan.get('unresolved_dependencies', [])))
+                summary.update(status='completed', phase='completed')
+                archive.writestr('job.json', json.dumps(summary, ensure_ascii=False))
             for n,(name,p) in enumerate(unique.items(),1):
                 archive.write(p,name);done+=p.stat().st_size
                 now=time.monotonic()

@@ -3,6 +3,19 @@ from pathlib import PurePosixPath
 import re
 
 
+def index_mouths(entries):
+    by_stem = {}
+    for entry in entries:
+        if entry['type'] != 'asset':
+            continue
+        name = entry['name'].rsplit('/', 1)[-1].lower()
+        match = re.fullmatch(r'(.+)_([a-z]+)\.asset', name)
+        if match and match[2] != 'lmv':
+            by_stem.setdefault(match[1], []).append(
+                dict(id=entry['id'], name=entry['name'], size=entry['size']))
+    return by_stem
+
+
 def mouth_candidates(entries, code):
     stem=code.split('_',1)[1]
     return [dict(id=e['id'],name=e['name'],size=e['size']) for e in entries

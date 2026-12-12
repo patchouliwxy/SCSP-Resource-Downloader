@@ -194,9 +194,15 @@ def transfer_event(kind, **details):
 def get_file(info, cache):
     filename = real_name(info)
     path = cache / filename
-    if path.exists() and path.stat().st_size == info["size"]:
+    # Only trust a prior download if a digest was recorded at write time.
+    # An index-provided digest always takes precedence over local metadata.
+    sidecar = cache / (filename + ".sha256")
+    expected = info.get("sha256")
+    if not expected and sidecar.is_file():
+        expected = sidecar.read_bytes().strip().decode("ascii", errors="ignore")
+    if expected and path.is_file() and path.stat().st_size == info["size"]:
         data = path.read_bytes()
-        if not info.get("sha256") or hashlib.sha256(data).hexdigest() == info["sha256"]:
+        if hashlib.sha256(data).hexdigest() == expected:
             transfer_event('cache', bytes=len(data))
             return data
     if not 0 < info["size"] <= MAX_FILE:
@@ -243,6 +249,16 @@ def get_file(info, cache):
         finally:
             stream.close()
             temporary.unlink(missing_ok=True)
+    if not info.get("sha256"):
+        with tempfile.NamedTemporaryFile(dir=cache, prefix=filename + '.', suffix='.part', delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                stream.write(hashlib.sha256(data).hexdigest().encode('ascii'))
+                stream.close()
+                temporary.replace(sidecar)
+            finally:
+                stream.close()
+                temporary.unlink(missing_ok=True)
     transfer_event('downloaded', bytes=len(data))
     return data
 
