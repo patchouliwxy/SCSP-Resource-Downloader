@@ -67,6 +67,19 @@ Runtime preparation copies only tools and metadata from the release. It does not
 
 ## Changelog
 
+### v0.1.9 · 2026-12-15
+
+- Add "New method: fetch latest version from `imas-versions`" at the top of Settings -> Update Resource Index to one-click fill the latest `Game Version` and full `Resource Version` (keeping console log parsing and manual entry as legacy methods), and refresh bundled index metadata to `2.20.0` (`20006700`).
+- Add cross-character browsing under Wardrobe ("Common Outfits" and "All Outfits"), incremental task progress tracking (`download-progress.jsonl`), resume verification, and stricter cache/delivery checks.
+- Optimize catalog queries, song companion discovery, preview asset loading, and list rendering performance.
+
+### v0.1.8 · 2026-12-06
+
+- Settings dialog: update catalog and master indexes directly from the WebUI by pasting the `scsp-localify` console version line or entering version numbers (with automatic rollback on failure).
+- Cache inspection & cleanup: view `.scsp-cache`, `.part/.tmp` temporary files, and wardrobe thumbnail usage; clean temp files, trim by LRU budget, or clear caches safely.
+- Latest updates diff view: browse added, updated, and removed entries across consecutive index versions, with a Settings shortcut on the wardrobe page.
+- Fix UTF-8 BOM encoding in `Start-Web.ps1` for Windows PowerShell 5.1.
+
 ### v0.1.7 · 2026-11-21
 
 - Download resource bundles concurrently within a task, with resume support and a fallback to serial downloads when rate-limited.

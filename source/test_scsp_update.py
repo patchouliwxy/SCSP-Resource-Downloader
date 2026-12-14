@@ -51,6 +51,36 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual((root / 'first.json').read_text(), 'old')
             self.assertEqual((root / 'second.json').read_text(), 'old')
 
+    def test_fetch_imas_versions_validates_and_returns_versions(self):
+        payload = json.dumps({
+            'schema': 1,
+            'game': 'scsp',
+            'game_version': '2.20.0',
+            'resource_version': '20006700@Pu/8IBuE+gZo98Th6E0Y9mY=',
+            'source': 'local',
+            'updated_at': '2026-12-14T00:00:00Z',
+        }).encode('utf-8')
+
+        class FakeResp:
+            def __init__(self, data):
+                self._data = data
+            def read(self, n=-1):
+                return self._data[:n] if n >= 0 else self._data
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        with patch.object(updater.urllib.request, 'urlopen', return_value=FakeResp(payload)):
+            info = updater.fetch_imas_versions()
+        self.assertEqual(info['game_version'], '2.20.0')
+        self.assertEqual(info['resource_version'], '20006700@Pu/8IBuE+gZo98Th6E0Y9mY=')
+
+        bad_payload = json.dumps({'game': 'gkmas', 'game_version': '2.20.0', 'resource_version': '20006700@a='}).encode('utf-8')
+        with patch.object(updater.urllib.request, 'urlopen', return_value=FakeResp(bad_payload)):
+            with self.assertRaises(ValueError):
+                updater.fetch_imas_versions()
+
 
 if __name__ == '__main__':
     unittest.main()

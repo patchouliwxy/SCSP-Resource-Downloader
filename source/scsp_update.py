@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 import re
 import shutil
+import ssl
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -25,6 +27,54 @@ PUBLISHED = ('official-current-index.json', 'latest-diff.json', 'song-names.json
              'song-names-source/localizetext.json',
              'song-names-source/raw/root/raw/localizetext.bytes',
              'song-names-source/raw/root/raw/masterdata.bytes')
+
+
+IMAS_VERSIONS_URL = 'https://patchouliwxy.github.io/imas-versions/scsp'
+MAX_VERSION_RESPONSE_BYTES = 65536
+
+
+def fetch_imas_versions(url=IMAS_VERSIONS_URL, timeout=15):
+    """Fetch and validate latest SCSP GameVersion / ResourceVersion from imas-versions."""
+    sep = '&' if '?' in url else '?'
+    target = f'{url}{sep}t={int(time.time())}'
+    req = urllib.request.Request(
+        target,
+        headers={
+            'Accept': 'application/json',
+            'Cache-Control': 'no-cache',
+            'User-Agent': 'scsp-downloader/1.0',
+        },
+    )
+    last_exc = None
+    raw = b''
+    for _ in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read(MAX_VERSION_RESPONSE_BYTES + 1)
+            last_exc = None
+            break
+        except (urllib.error.URLError, ssl.SSLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+    if last_exc is not None:
+        raise RuntimeError(f'读取 imas-versions 失败：{last_exc}') from last_exc
+    if len(raw) > MAX_VERSION_RESPONSE_BYTES:
+        raise ValueError('imas-versions 响应体过大')
+    payload = json.loads(raw.decode('utf-8'))
+    if not isinstance(payload, dict):
+        raise ValueError('imas-versions 响应格式无效')
+    game = str(payload.get('game', '') or '').strip().lower()
+    if game and game != 'scsp':
+        raise ValueError(f'imas-versions 接口游戏标识不匹配：{game}')
+    gv, rv = parse_version_inputs(
+        str(payload.get('game_version', '') or ''),
+        str(payload.get('resource_version', '') or ''),
+    )
+    return {
+        'game_version': gv,
+        'resource_version': rv,
+        'updated_at': str(payload.get('updated_at', '') or ''),
+        'source': str(payload.get('source', '') or 'imas-versions'),
+    }
 
 
 def console_version(text):

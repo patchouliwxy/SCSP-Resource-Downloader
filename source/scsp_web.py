@@ -835,6 +835,8 @@ def make_handler(catalog, downloads, index_path=None, previews=None, listens=Non
                         return self.json_response(audio_index.status())
                     if action != 'start': raise ValueError('未知角色索引操作')
                     return self.json_response(audio_index.start(), 202)
+                if self.path == '/api/version-lookup':
+                    return self.json_response(scsp_update.fetch_imas_versions())
                 if self.path == '/api/reload':
                     reloaded = reload_live_catalog()
                     if reloaded is None:

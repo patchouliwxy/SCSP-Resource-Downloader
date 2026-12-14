@@ -325,6 +325,31 @@ class DiffTests(unittest.TestCase):
                 html = conn.getresponse().read().decode('utf-8')
                 self.assertIn('id="updates-nav-button"', html)
                 self.assertIn('id="updates-banner"', html)
+                self.assertIn('id="lookup-latest-button"', html)
+
+                mocked = {
+                    'game_version': '2.20.0',
+                    'resource_version': '20006700@Pu/8IBuE+gZo98Th6E0Y9mY=',
+                    'updated_at': '2026-12-14T00:00:00Z',
+                    'source': 'imas-versions',
+                }
+                with patch.object(scsp_update, 'fetch_imas_versions', return_value=mocked):
+                    conn.request(
+                        'POST',
+                        '/api/version-lookup',
+                        body=b'{}',
+                        headers={
+                            'Host': f'127.0.0.1:{server.server_port}',
+                            'Origin': f'http://127.0.0.1:{server.server_port}',
+                            'X-SCSP-Client': '1',
+                            'Content-Type': 'application/json',
+                        },
+                    )
+                    resp = conn.getresponse()
+                    self.assertEqual(resp.status, 200)
+                    data = json.loads(resp.read())
+                    self.assertEqual(data['game_version'], '2.20.0')
+                    self.assertEqual(data['resource_version'], '20006700@Pu/8IBuE+gZo98Th6E0Y9mY=')
                 conn.close()
             finally:
                 server.shutdown(); server.server_close(); manager.pool.shutdown(wait=True)
